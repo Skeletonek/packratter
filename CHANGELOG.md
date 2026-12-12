@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1 — 2026-12-13
+
+### Updates
+
+- Updated npm dependencies to their latest releases, including @fastify/static 11 and p-queue 10.
+
 ## 0.9.0 — 2026-12-12
 
 ### Changes
