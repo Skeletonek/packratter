@@ -31,7 +31,7 @@ mkdir -p data && chown -R 1000:1000 data
 ```
 
 `DATA_DIR` must be writable by that uid (db, `tmp/`, `repos/`, `keys/`). The
-GPG homedirs under `keys/gnupg/<repoId>/` are mode `700` by design — do not
+GPG homedirs under `keys/gnupg/<keyId>/` are mode `700` by design — do not
 relax them. Restrictive host permissions matter: the database holds password
 hashes, session hashes and TOTP secrets; `keys/` holds the repository signing
 keys.

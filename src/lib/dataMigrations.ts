@@ -1,0 +1,140 @@
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { eq } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import * as schema from '../db/schema.js';
+import { safeFilename } from './filename.js';
+import { repoEnvDir } from './paths.js';
+import { gpgHome, passphraseFile } from '../gpg/index.js';
+
+/**
+ * 0017 backfill: existing deb repos stored pool files at pool/<arch>/; the
+ * target layout is pool/<suite>/<arch>/. Moves each env's legacy arch dirs
+ * into its legacy target's suite dir. SQL cannot move files, so this runs at
+ * boot after applyMigrations(). Idempotent: only directories that directly
+ * contain .deb files and are not themselves suite dirs are moved, so an
+ * interrupted boot can simply run it again.
+ */
+export function migrateDebPools(): void {
+  const repos = db.select().from(schema.repos).where(eq(schema.repos.type, 'deb')).all();
+  for (const repo of repos) {
+    const envs = db.select().from(schema.envs).where(eq(schema.envs.repoId, repo.id)).all();
+    for (const env of envs) {
+      const targets = db
+        .select()
+        .from(schema.envTargets)
+        .where(eq(schema.envTargets.envId, env.id))
+        .all();
+      if (targets.length === 0) continue;
+
+      // The backfill creates exactly one target whose suite is the env name;
+      // fall back to any non-empty suite just in case.
+      const target = targets.find((t) => t.suite === env.name) ?? targets.find((t) => t.suite);
+      if (!target) continue;
+
+      const poolRoot = join(repoEnvDir(repo.id, env.id), 'deb', 'pool');
+      if (!existsSync(poolRoot)) continue;
+      const suiteNames = new Set(targets.map((t) => safeFilename(t.suite)));
+
+      for (const entry of readdirSync(poolRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || suiteNames.has(entry.name)) continue;
+        const hasDebs = readdirSync(join(poolRoot, entry.name)).some((f) => f.endsWith('.deb'));
+        if (!hasDebs) continue;
+        const suiteDir = join(poolRoot, safeFilename(target.suite));
+        mkdirSync(suiteDir, { recursive: true });
+        renameSync(join(poolRoot, entry.name), join(suiteDir, entry.name));
+      }
+    }
+  }
+}
+
+/**
+ * 0018 backfill: signing material lived in per-repo homedirs
+ * (keys/gnupg/<repoId>) with per-repo passphrase files; the pool keeps one
+ * homedir per key (keys/gnupg/<keyId>). Moves the active key of every repo
+ * into its per-key homedir and backfills expires_at for keys imported before
+ * expiry was tracked. Idempotent: a key whose homedir already exists is only
+ * checked for an expiry backfill.
+ */
+export function migrateGpgHomes(): void {
+  const links = db
+    .select({
+      repoId: schema.repoKeys.repoId,
+      keyId: schema.gpgKeys.id,
+      fingerprint: schema.gpgKeys.fingerprint,
+      expiresAt: schema.gpgKeys.expiresAt,
+      active: schema.repoKeys.active,
+    })
+    .from(schema.repoKeys)
+    .innerJoin(schema.gpgKeys, eq(schema.repoKeys.keyId, schema.gpgKeys.id))
+    .where(eq(schema.repoKeys.active, true))
+    .all();
+
+  for (const link of links) {
+    const newHome = gpgHome(link.keyId);
+    const oldHome = gpgHome(link.repoId);
+
+    if (!existsSync(newHome)) {
+      if (!existsSync(oldHome)) continue;
+      mkdirSync(newHome, { recursive: true, mode: 0o700 });
+      let armored: string;
+      try {
+        armored = exportSecret(oldHome);
+      } catch {
+        // No usable material in the old homedir (or gpg refused): leave the
+        // key public-only instead of failing the boot.
+        rmSync(newHome, { recursive: true, force: true });
+        continue;
+      }
+      const imp = spawnSync('gpg', ['--homedir', newHome, '--batch', '--import'], {
+        input: armored,
+        encoding: 'utf8',
+        env: { ...process.env, LC_ALL: 'C' },
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      if (imp.status !== 0 || !armored.trim()) {
+        // Never leave a half-written homedir behind: the old one still works.
+        rmSync(newHome, { recursive: true, force: true });
+        continue;
+      }
+      const oldPass = passphraseFile(link.repoId);
+      if (existsSync(oldPass)) {
+        renameSync(oldPass, passphraseFile(link.keyId));
+      }
+    }
+
+    if (existsSync(oldHome) && existsSync(newHome)) {
+      rmSync(oldHome, { recursive: true, force: true });
+    }
+
+    // Pre-0018 imported keys may carry an expiry gpg knows but the row does not.
+    if (link.expiresAt === null && existsSync(newHome)) {
+      const list = spawnSync(
+        'gpg',
+        ['--homedir', newHome, '--with-colons', '--list-keys', link.fingerprint],
+        { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } },
+      );
+      const pub = list.stdout.split('\n').find((line) => line.startsWith('pub:'));
+      const expiry = pub ? (pub.split(':')[6] ?? '') : '';
+      if (expiry) {
+        db.update(schema.gpgKeys)
+          .set({ expiresAt: Number(expiry) })
+          .where(eq(schema.gpgKeys.id, link.keyId))
+          .run();
+      }
+    }
+  }
+}
+
+function exportSecret(home: string): string {
+  const exp = spawnSync('gpg', ['--homedir', home, '--batch', '--armor', '--export-secret-keys'], {
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C' },
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (exp.status !== 0) {
+    throw new Error(`gpg --export-secret-keys failed: ${exp.stderr}`);
+  }
+  return exp.stdout;
+}

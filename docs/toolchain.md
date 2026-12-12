@@ -21,18 +21,19 @@ type answers `409 TYPE_DISABLED` and is intentionally silent in the UI.
 
 ## Tools per ecosystem
 
-| Ecosystem | Tools                        | Used for                                                                                                               |
-| --------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| pacman    | `repo-add`, `bsdtar`         | package validation (`bsdtar` reads `.PKGINFO`), repo database and `.files` index, per-repo GPG key is used for signing |
-| deb       | `dpkg-deb`, `apt-ftparchive` | package validation and control fields, `Packages` / `Release` metadata                                                 |
-| rpm       | `rpm`, `createrepo_c`        | package validation (`rpm -qp`), repodata generation                                                                    |
-| flatpak   | `flatpak`, `ostree`          | bundle import into an OSTree repo, summary regeneration, commit/summary signing                                        |
+| Ecosystem | Tools                        | Used for                                                                                                        |
+| --------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| pacman    | `repo-add`, `bsdtar`         | package validation (`bsdtar` reads `.PKGINFO`), repo database and `.files` index, the active GPG pool key signs |
+| deb       | `dpkg-deb`, `apt-ftparchive` | package validation and control fields, `Packages` / `Release` metadata                                          |
+| rpm       | `rpm`, `createrepo_c`        | package validation (`rpm -qp`), repodata generation                                                             |
+| flatpak   | `flatpak`, `ostree`          | bundle import into an OSTree repo, summary regeneration, commit/summary signing                                 |
 
 Independently of the ecosystem:
 
 - **Node.js 22+** is required to run Packratter itself.
-- **`gnupg2`** is required for every repo: a GPG key is generated per repo at
-  creation time and used for all metadata signing.
+- **`gnupg2`** is required for every repo: a GPG key from the shared pool
+  (generated at repo creation, imported, or picked in Settings → Keys) signs
+  all metadata.
 
 Note that `repo-add` is not a binary but a bash script that shells out to
 `bsdtar`, `gpg`, `gettext` and `sha256sum` — these come with the `pacman`

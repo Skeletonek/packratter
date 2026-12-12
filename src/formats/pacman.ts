@@ -8,8 +8,8 @@ import * as schema from '../db/schema.js';
 import { ensureRepoEnvDir, repoEnvDir } from '../lib/paths.js';
 import { safeFilename } from '../lib/filename.js';
 import { run } from '../lib/exec.js';
-import { detachSign, gpgHome, repoFingerprint } from '../gpg/index.js';
-import type { EnvRef, PackageMeta, ValidationResult } from './types.js';
+import { detachSign, gpgHome, repoFingerprint, activeRepoKey } from '../gpg/index.js';
+import type { EnvRef, PackageMeta, TargetRef, ValidationResult } from './types.js';
 
 function detectExtension(bytes: Buffer): string {
   if (
@@ -64,7 +64,12 @@ export function validate(tmpPath: string): ValidationResult {
   return { ok: true };
 }
 
-export function ingest(env: EnvRef, tmpPath: string, bytes: Buffer): PackageMeta {
+export function ingest(
+  env: EnvRef,
+  tmpPath: string,
+  bytes: Buffer,
+  _target: TargetRef | null,
+): PackageMeta {
   const info = readPkginfo(tmpPath);
   const { pkgname, pkgver, pkgrel, arch } = info;
   if (!pkgname || !pkgver || !arch) {
@@ -99,6 +104,7 @@ export function ingest(env: EnvRef, tmpPath: string, bytes: Buffer): PackageMeta
 export function removePackage(
   env: EnvRef,
   pkg: { filename: string; arch: string | null; ref: string | null },
+  _target: TargetRef | null,
 ): void {
   try {
     unlinkSync(join(repoEnvDir(env.repoId, env.id), pkg.filename));
@@ -109,6 +115,8 @@ export function promote(
   src: EnvRef,
   dst: EnvRef,
   pkg: { filename: string; arch: string | null; ref: string | null },
+  _srcTarget: TargetRef | null,
+  _dstTarget: TargetRef | null,
 ): void {
   linkSync(
     join(repoEnvDir(src.repoId, src.id), pkg.filename),
@@ -140,11 +148,12 @@ export async function rebuild(env: EnvRef, log: (line: string) => void): Promise
   }
 
   const fingerprint = repoFingerprint(env.repoId);
-  if (!fingerprint) {
+  const key = activeRepoKey(env.repoId);
+  if (!fingerprint || !key) {
     throw new Error('repo has no signing key');
   }
 
-  const gpgEnv = { ...process.env, LC_ALL: 'C', GNUPGHOME: gpgHome(env.repoId) };
+  const gpgEnv = { ...process.env, LC_ALL: 'C', GNUPGHOME: gpgHome(key.id) };
 
   await run(
     'repo-add',
@@ -186,6 +195,7 @@ export function setupSnippet(
   baseUrl: string,
   envName: string,
   fingerprint: string,
+  _target?: TargetRef | null,
 ): string {
   return `keyfile=$(mktemp)
 curl -fsSL ${baseUrl}/r/${repoName}/${envName}/gpg-public-key -o "$keyfile"

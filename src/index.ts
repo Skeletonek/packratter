@@ -4,9 +4,12 @@ import { bootstrapAdmin } from './auth/bootstrap.js';
 import { config } from './config.js';
 import { startHousekeeping } from './lib/housekeeping.js';
 import { scanToolchain } from './lib/toolchain.js';
+import { migrateDebPools, migrateGpgHomes } from './lib/dataMigrations.js';
 
 async function main() {
   applyMigrations();
+  migrateDebPools();
+  migrateGpgHomes();
   await bootstrapAdmin();
   startHousekeeping();
 

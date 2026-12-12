@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0 — 2026-12-12
+
+### Changes
+
+- Added distribution targets to deb and rpm environments.
+- Added architecture allowlists, enforced at upload time.
+- Promoting picks the destination distribution target.
+- Made the setup snippet per distribution target.
+- Moved GPG keys to a shared pool managed in Settings → Keys.
+- Allowed one key to sign several repositories.
+- Made generated keys expire after two years by default.
+- Added key expiry warnings and a clear error once expired.
+- Dropped the private material of retired keys after rotation.
+- Made architecture selection use predefined lists with custom entries.
+- Added 3D package box logos and environment badges to repository cards.
+
+### Fixes
+
+- Fixed renaming an environment changing the deb suite clients are pinned to.
+
 ## 0.8.1 — 2026-11-08
 
 ### Fixes

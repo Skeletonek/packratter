@@ -34,18 +34,22 @@ export function buildPacmanPackage(pkgname: string, pkgver = '1.0.0', arch = 'x8
   return bytes;
 }
 
-export function buildDebPackage(pkgname = 'package-test', version = '0.12.0-1'): Buffer {
+export function buildDebPackage(
+  pkgname = 'package-test',
+  version = '0.12.0-1',
+  arch = 'amd64',
+): Buffer {
   const base = mkdtempSync(join(tmpdir(), 'packrat-deb-'));
   const pkgDir = join(base, 'pkg');
   mkdirSync(join(pkgDir, 'DEBIAN'), { recursive: true });
   writeFileSync(
     join(pkgDir, 'DEBIAN', 'control'),
-    `Package: ${pkgname}\nVersion: ${version}\nArchitecture: amd64\nMaintainer: Test <test@example.com>\nDescription: Tiny test package\n`,
+    `Package: ${pkgname}\nVersion: ${version}\nArchitecture: ${arch}\nMaintainer: Test <test@example.com>\nDescription: Tiny test package\n`,
   );
   const docDir = join(pkgDir, 'usr', 'share', 'doc', pkgname);
   mkdirSync(docDir, { recursive: true });
   writeFileSync(join(docDir, 'README'), `${pkgname} test package\n`);
-  const debPath = join(base, `${pkgname}_${version}_amd64.deb`);
+  const debPath = join(base, `${pkgname}_${version}_${arch}.deb`);
   const result = spawnSync('dpkg-deb', ['--build', pkgDir, debPath], {
     encoding: 'utf8',
     env: { ...process.env, LC_ALL: 'C' },

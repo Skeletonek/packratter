@@ -71,6 +71,19 @@ describe('deb format', () => {
     expect(snippet).not.toContain('apt-get install');
   });
 
+  it('pins the target suite in the snippet', () => {
+    const snippet = deb.setupSnippet('myrepo', 'http://localhost:5000', 'stable', 'fpr', {
+      id: 'target-id',
+      suite: 'noble',
+      codename: 'noble',
+      label: 'Ubuntu 24.04 (noble)',
+      arches: ['amd64'],
+    });
+    expect(snippet).toContain(
+      'deb [signed-by=/usr/share/keyrings/myrepo.gpg] http://localhost:5000/r/myrepo/stable/deb noble main',
+    );
+  });
+
   it('rejects garbage without touching dpkg-deb', () => {
     const tmp = join(tmpdir(), `packrat-deb-garbage-${randomUUID()}.deb`);
     writeFileSync(tmp, 'not a debian package');
@@ -159,13 +172,52 @@ describe.skipIf(
       url: `/r/${repoName}/stable/deb/dists/stable/main/binary-amd64/Packages`,
     });
     expect(packages.statusCode).toBe(200);
-    expect(packages.body).toContain('Filename: pool/amd64/package-test_0.12.0-1_amd64.deb');
+    expect(packages.body).toContain('Filename: pool/stable/amd64/package-test_0.12.0-1_amd64.deb');
 
     const pkgRes = await server.inject({
       method: 'GET',
-      url: `/r/${repoName}/stable/deb/pool/amd64/package-test_0.12.0-1_amd64.deb`,
+      url: `/r/${repoName}/stable/deb/pool/stable/amd64/package-test_0.12.0-1_amd64.deb`,
     });
     expect(pkgRes.statusCode).toBe(200);
+  });
+
+  it('adds a distro target, serves its suite, and enforces the arch allowlist', async () => {
+    const addTarget = await server.inject({
+      method: 'POST',
+      url: `/api/v1/repos/${repoName}/envs/stable/targets`,
+      headers: auth(),
+      payload: { preset: 'ubuntu-24.04' },
+    });
+    expect(addTarget.statusCode).toBe(201);
+    expect(addTarget.json().data.suite).toBe('noble');
+
+    const res = await server.inject({
+      method: 'PUT',
+      url: `/api/v1/repos/${repoName}/stable/packages?target=noble`,
+      headers: { ...auth(), 'Content-Type': 'application/octet-stream' },
+      payload: buildDebPackage('package-noble', '0.12.0-1'),
+    });
+    expect(res.statusCode).toBe(202);
+    const job = await waitForJob(server, auth(), res.json().data.jobId);
+    expect(job.status).toBe('done');
+
+    const release = await server.inject({
+      method: 'GET',
+      url: `/r/${repoName}/stable/deb/dists/noble/Release`,
+    });
+    expect(release.statusCode).toBe(200);
+    expect(release.body).toContain('Suite: noble');
+    expect(release.body).toContain('Codename: noble');
+
+    // the preset allowlist is amd64 + all; an i386 package is rejected
+    const rejected = await server.inject({
+      method: 'PUT',
+      url: `/api/v1/repos/${repoName}/stable/packages?target=noble`,
+      headers: { ...auth(), 'Content-Type': 'application/octet-stream' },
+      payload: buildDebPackage('package-i386', '0.12.0-1', 'i386'),
+    });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().error?.code).toBe('ARCH_NOT_ALLOWED');
   });
 
   it('promotes packages between envs byte-identically', async () => {
@@ -177,6 +229,15 @@ describe.skipIf(
     });
     expect(envRes.statusCode).toBe(201);
 
+    // the new env needs a target before packages can land in it
+    const targetRes = await server.inject({
+      method: 'POST',
+      url: `/api/v1/repos/${repoName}/envs/testing/targets`,
+      headers: auth(),
+      payload: { suite: 'stable', codename: 'stable', label: 'stable' },
+    });
+    expect(targetRes.statusCode).toBe(201);
+
     const res = await server.inject({
       method: 'POST',
       url: `/api/v1/repos/${repoName}/promote`,
@@ -184,17 +245,19 @@ describe.skipIf(
       payload: { from: 'stable', to: 'testing' },
     });
     expect(res.statusCode).toBe(202);
-    expect(res.json().data).toEqual({ jobId: expect.any(String), promoted: 1, skipped: 0 });
+    // package-test maps onto the same 'stable' suite; package-noble has no
+    // matching suite in testing and is skipped.
+    expect(res.json().data).toEqual({ jobId: expect.any(String), promoted: 1, skipped: 1 });
     const job = await waitForJob(server, auth(), res.json().data.jobId);
     expect(job.status).toBe('done');
 
     const stablePkg = await server.inject({
       method: 'GET',
-      url: `/r/${repoName}/stable/deb/pool/amd64/package-test_0.12.0-1_amd64.deb`,
+      url: `/r/${repoName}/stable/deb/pool/stable/amd64/package-test_0.12.0-1_amd64.deb`,
     });
     const testingPkg = await server.inject({
       method: 'GET',
-      url: `/r/${repoName}/testing/deb/pool/amd64/package-test_0.12.0-1_amd64.deb`,
+      url: `/r/${repoName}/testing/deb/pool/stable/amd64/package-test_0.12.0-1_amd64.deb`,
     });
     expect(stablePkg.statusCode).toBe(200);
     expect(testingPkg.statusCode).toBe(200);
@@ -202,9 +265,9 @@ describe.skipIf(
 
     const index = await server.inject({
       method: 'GET',
-      url: `/r/${repoName}/testing/deb/dists/testing/main/binary-amd64/Packages`,
+      url: `/r/${repoName}/testing/deb/dists/stable/main/binary-amd64/Packages`,
     });
     expect(index.statusCode).toBe(200);
-    expect(index.body).toContain('Filename: pool/amd64/package-test_0.12.0-1_amd64.deb');
+    expect(index.body).toContain('Filename: pool/stable/amd64/package-test_0.12.0-1_amd64.deb');
   });
 });

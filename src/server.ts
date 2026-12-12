@@ -18,6 +18,8 @@ import envsRoutes from './api/routes/envs.js';
 import jobsRoutes from './api/routes/jobs.js';
 import toolchainRoutes from './api/routes/toolchain.js';
 import auditRoutes from './api/routes/audit.js';
+import targetsRoutes from './api/routes/targets.js';
+import distrosRoutes from './api/routes/distros.js';
 import { resolveEnv, resolveRepo } from './lib/repos.js';
 import { formats, type RepoType } from './formats/index.js';
 import { publicKey, publicKeyByFingerprint } from './gpg/index.js';
@@ -149,6 +151,8 @@ export function buildServer() {
   void app.register(reposRoutes, { prefix: '/api/v1/repos' });
   void app.register(packagesRoutes, { prefix: '/api/v1/repos' });
   void app.register(envsRoutes, { prefix: '/api/v1/repos' });
+  void app.register(targetsRoutes, { prefix: '/api/v1/repos' });
+  void app.register(distrosRoutes, { prefix: '/api/v1/distros' });
   void app.register(jobsRoutes, { prefix: '/api/v1/jobs' });
   void app.register(auditRoutes, { prefix: '/api/v1' });
 

@@ -5,17 +5,24 @@
   import { formatBytes } from '$lib/format.js';
 
   export let repoName: string;
+  export let repoType: string;
   export let sourceEnv: string;
-  export let envs: { id: string; name: string }[];
+  export let envs: {
+    id: string;
+    name: string;
+    targets: { id: string; suite: string; label: string }[];
+  }[];
 
   interface Pkg {
     filename: string;
     version: string | null;
     arch: string | null;
     size: number;
+    targetSuite: string | null;
   }
 
   let targetEnv = '';
+  let toTarget = '';
   let onlyInFrom: Pkg[] = [];
   let onlyInTo: Pkg[] = [];
   let different: Pkg[] = [];
@@ -23,9 +30,17 @@
   let promoting = false;
   let result = '';
 
-  function targets(): { id: string; name: string }[] {
-    return envs.filter((e) => e.name !== sourceEnv);
-  }
+  $: usesTargets = repoType === 'deb' || repoType === 'rpm';
+  $: targets = () => envs.filter((e) => e.name !== sourceEnv);
+  $: destTargets = usesTargets
+    ? (envs.find((e) => e.name === targetEnv)?.targets ?? [])
+    : [];
+  $: crossSuiteWarning =
+    usesTargets &&
+    toTarget !== '' &&
+    onlyInFrom.some(
+      (p) => selected.has(p.filename) && p.targetSuite !== null && p.targetSuite !== toTarget,
+    );
 
   async function loadDiff() {
     if (!targetEnv) return;
@@ -39,6 +54,12 @@
     onlyInTo = json.data.onlyInTo;
     different = json.data.different;
     selected = new Set(onlyInFrom.map((p: Pkg) => p.filename));
+    if (usesTargets) {
+      // Prefer the suite the source packages already live in, else the first.
+      const sourceSuites = new Set(onlyInFrom.map((p: Pkg) => p.targetSuite ?? ''));
+      toTarget =
+        destTargets.find((t) => sourceSuites.has(t.suite))?.suite ?? destTargets[0]?.suite ?? '';
+    }
   }
 
   function toggle(filename: string) {
@@ -55,7 +76,12 @@
       const res = await fetch(`/api/v1/repos/${repoName}/promote`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: sourceEnv, to: targetEnv, filenames }),
+        body: JSON.stringify({
+          from: sourceEnv,
+          to: targetEnv,
+          filenames,
+          ...(usesTargets && toTarget ? { toTarget } : {}),
+        }),
       });
       const json = await res.json();
       if (!json.success) {
@@ -112,7 +138,23 @@
             <option value={env.name}>{env.name}</option>
           {/each}
         </select>
+        {#if usesTargets && destTargets.length > 0}
+          <span class="text-body-secondary ms-2">into target</span>
+          <select class="form-select form-select-sm w-auto" bind:value={toTarget}>
+            {#each destTargets as target (target.id)}
+              <option value={target.suite}>
+                {target.suite === '' ? '(repo root)' : target.suite}
+              </option>
+            {/each}
+          </select>
+        {/if}
       </div>
+
+      {#if usesTargets && destTargets.length === 0}
+        <div class="alert alert-warning py-2 small">
+          {targetEnv} has no distribution targets — add one there first.
+        </div>
+      {/if}
 
       {#if onlyInFrom.length > 0}
         <div class="table-responsive">
@@ -123,6 +165,7 @@
                 <th>Filename</th>
                 <th>Version</th>
                 <th>Arch</th>
+                {#if usesTargets}<th>Target</th>{/if}
                 <th>Size</th>
               </tr>
             </thead>
@@ -139,21 +182,34 @@
                   <td class="text-break">{pkg.filename}</td>
                   <td>{pkg.version ?? '—'}</td>
                   <td>{pkg.arch ?? '—'}</td>
+                  {#if usesTargets}<td>{pkg.targetSuite ?? '—'}</td>{/if}
                   <td>{formatBytes(pkg.size)}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
         </div>
+        {#if crossSuiteWarning}
+          <div class="alert alert-warning py-2 small">
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            Some selected packages come from a different target than
+            {#if toTarget}"{toTarget}"{:else}the destination{/if} — they will be served for that
+            distribution after promoting.
+          </div>
+        {/if}
         <div class="d-flex flex-wrap gap-2">
           <button
             class="btn btn-primary"
-            disabled={promoting || selected.size === 0}
+            disabled={promoting || selected.size === 0 || (usesTargets && !toTarget)}
             on:click={() => promote(true)}
           >
             Promote selected ({selected.size})
           </button>
-          <button class="btn btn-outline-primary" disabled={promoting} on:click={() => promote(false)}>
+          <button
+            class="btn btn-outline-primary"
+            disabled={promoting || (usesTargets && !toTarget)}
+            on:click={() => promote(false)}
+          >
             Promote all
           </button>
         </div>

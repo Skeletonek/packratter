@@ -11,14 +11,19 @@ import { nowSeconds } from '../../lib/time.js';
 import { resolveEnv, resolveRepo } from '../../lib/repos.js';
 import { assertTypeAvailable, scanToolchain } from '../../lib/toolchain.js';
 import { ensureRepoEnvDir } from '../../lib/paths.js';
+import { createDefaultTarget, createTarget, listTargets, toTargetRef } from '../../lib/targets.js';
 import {
-  clearPassphrase,
-  generateRepoKey,
-  gpgHome,
+  assignRepoKey,
+  DEFAULT_KEY_EXPIRY_SECONDS,
+  dropPrivateKey,
   importRepoKey,
+  generateSigningKey,
+  keyExpiryStatus,
+  activeRepoKey,
   repoFingerprint,
 } from '../../gpg/index.js';
 import { formats, type RepoType } from '../../formats/index.js';
+import type { TargetRef } from '../../formats/types.js';
 import { enqueueRebuild } from '../../jobs/queue.js';
 import { sortPackages } from '../../lib/packageSort.js';
 import { config } from '../../config.js';
@@ -57,6 +62,47 @@ const createRepoSchema = z.object({
     .max(32)
     .regex(/^[a-z0-9-]+$/)
     .optional(),
+  /** deb/rpm: distribution targets for the first env; default: one legacy target. */
+  targets: z
+    .array(
+      z.object({
+        preset: z.string().max(64).optional(),
+        suite: z
+          .string()
+          .min(1)
+          .max(64)
+          .regex(/^[a-z0-9-]+$/)
+          .optional(),
+        codename: z.string().max(64).optional(),
+        label: z.string().max(64).optional(),
+        arches: z
+          .array(
+            z
+              .string()
+              .min(1)
+              .max(32)
+              .regex(/^[a-z0-9_]+$/),
+          )
+          .max(32)
+          .optional(),
+      }),
+    )
+    .max(16)
+    .optional(),
+  /** pacman/flatpak: arch allowlist for the first env; null = unrestricted. */
+  envArchs: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(32)
+        .regex(/^[a-z0-9_]+$/),
+    )
+    .max(32)
+    .nullable()
+    .optional(),
+  /** Sign with an existing pool key instead of generating one. */
+  keyId: z.string().min(1).optional(),
   /** Armored private key to sign with instead of a generated one. */
   privateKey: z.string().min(1).optional(),
   /** Passphrase of privateKey, if it has one. */
@@ -91,16 +137,74 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
 
     assertTypeAvailable(body.type, await scanToolchain());
 
+    if (body.keyId !== undefined && body.privateKey !== undefined) {
+      throw new AppError('BAD_REQUEST', 'pass either keyId or privateKey, not both', 400);
+    }
+    if (body.targets?.length && body.type !== 'deb' && body.type !== 'rpm') {
+      throw new AppError('BAD_REQUEST', 'targets only apply to deb and rpm repositories', 400);
+    }
+
     const envName = body.env ?? 'stable';
     db.insert(schema.repos)
       .values({ id, name: body.name, type: body.type, createdAt: nowSeconds() })
       .run();
     db.insert(schema.envs).values({ id: envId, repoId: id, name: envName }).run();
+    if (body.envArchs !== undefined) {
+      if (body.type !== 'pacman' && body.type !== 'flatpak') {
+        db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
+        throw new AppError(
+          'BAD_REQUEST',
+          'env archs only apply to pacman and flatpak repositories',
+          400,
+        );
+      }
+      db.update(schema.envs)
+        .set({ archs: body.envArchs === null ? null : [...new Set(body.envArchs)].join(',') })
+        .where(eq(schema.envs.id, envId))
+        .run();
+    }
     ensureRepoEnvDir(id, envId);
-    if (body.privateKey !== undefined) {
+    if (body.type === 'deb' || body.type === 'rpm') {
+      try {
+        if (body.targets?.length) {
+          for (const target of body.targets) {
+            createTarget(body.type, envId, target);
+          }
+        } else {
+          // Preserve the pre-target behavior for plain API calls.
+          createDefaultTarget(body.type, envId, envName);
+        }
+      } catch (err) {
+        // Invalid targets must not leave a half-created repo behind.
+        db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
+        throw err;
+      }
+    }
+    if (body.keyId !== undefined && body.privateKey !== undefined) {
+      db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
+      throw new AppError('BAD_REQUEST', 'pass either keyId or privateKey, not both', 400);
+    }
+    if (body.keyId !== undefined) {
+      const key = db
+        .select()
+        .from(schema.gpgKeys)
+        .where(eq(schema.gpgKeys.id, body.keyId))
+        .all()[0];
+      if (!key) {
+        db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
+        throw new AppError('NOT_FOUND', 'key not found', 404);
+      }
+      assignRepoKey(id, key.id);
+      recordAudit(
+        request,
+        'key.assign',
+        { type: 'repo', id, label: body.name },
+        { fingerprint: key.fingerprint },
+      );
+    } else if (body.privateKey !== undefined) {
       let fingerprint: string;
       try {
-        fingerprint = importRepoKey(id, body.privateKey, body.passphrase).fingerprint;
+        fingerprint = importRepoKey(id, body.privateKey, body.passphrase, body.name).fingerprint;
       } catch (err) {
         // The repo is useless without its key: roll back the fresh rows.
         db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
@@ -112,7 +216,11 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
       }
       recordAudit(request, 'key.import', { type: 'repo', id, label: body.name }, { fingerprint });
     } else {
-      generateRepoKey(id);
+      const key = generateSigningKey({
+        label: body.name,
+        expiresAt: nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS,
+      });
+      assignRepoKey(id, key.id);
     }
 
     reply.status(201);
@@ -164,13 +272,32 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
     const repoRow = resolveRepo(repo);
     guardNoRunningJobs(repoRow.id, 'repository');
 
+    // Packratter-generated keys vanish with their last repo; imported ones
+    // are the user's own material and stay in the pool.
+    const linkedKeys = db
+      .select({ keyId: schema.gpgKeys.id, source: schema.gpgKeys.source })
+      .from(schema.repoKeys)
+      .innerJoin(schema.gpgKeys, eq(schema.repoKeys.keyId, schema.gpgKeys.id))
+      .where(eq(schema.repoKeys.repoId, repoRow.id))
+      .all();
+
     // DB first (cascades envs/packages, nulls job refs); disk cleanup after.
     db.delete(schema.repos).where(eq(schema.repos.id, repoRow.id)).run();
 
     const envDir = join(config.DATA_DIR, 'repos', repoRow.id);
     rmSync(envDir, { recursive: true, force: true });
-    rmSync(gpgHome(repoRow.id), { recursive: true, force: true });
-    clearPassphrase(repoRow.id);
+    for (const key of linkedKeys) {
+      const stillLinked =
+        db
+          .select({ repoId: schema.repoKeys.repoId })
+          .from(schema.repoKeys)
+          .where(eq(schema.repoKeys.keyId, key.keyId))
+          .all().length > 0;
+      if (!stillLinked && key.source === 'generated') {
+        dropPrivateKey(key.keyId);
+        db.delete(schema.gpgKeys).where(eq(schema.gpgKeys.id, key.keyId)).run();
+      }
+    }
 
     recordAudit(request, 'repo.delete', { type: 'repo', id: repoRow.id, label: repoRow.name });
     return { success: true };
@@ -179,25 +306,97 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
   const importKeySchema = z.object({
     privateKey: z.string().min(1),
     passphrase: z.string().optional(),
+    label: z.string().max(64).optional(),
   });
+
+  const generateKeySchema = z.object({
+    label: z.string().max(64).optional(),
+    /** Months until expiry; 0 = never expires. */
+    expiresInMonths: z.number().int().min(0).max(1200).optional(),
+  });
+
+  const rotateKeySchema = z.union([
+    // assign an existing pool key
+    z.object({ keyId: z.string().min(1) }),
+    // generate a fresh one and make it active
+    z.object({ generate: generateKeySchema }),
+    // import a new one (pre-pool shape, kept for API compatibility)
+    importKeySchema,
+  ]);
 
   // Replacement is rotation: metadata is re-signed, so clients pinned to the
   // old key must switch. The old public key stays downloadable by fingerprint.
   fastify.post('/:repo/key', async (request) => {
     requireAdmin(request);
     const { repo } = request.params as { repo: string };
-    const body = importKeySchema.parse(request.body);
+    const body = rotateKeySchema.parse(request.body);
     const repoRow = resolveRepo(repo);
     guardNoRunningJobs(repoRow.id, 'repository');
 
     let fingerprint: string;
-    try {
-      fingerprint = importRepoKey(repoRow.id, body.privateKey, body.passphrase).fingerprint;
-    } catch (err) {
-      throw new AppError(
-        'BAD_REQUEST',
-        err instanceof Error ? err.message : 'key import failed',
-        400,
+    let method: 'pool' | 'generate' | 'import';
+    if ('keyId' in body) {
+      const key = db
+        .select()
+        .from(schema.gpgKeys)
+        .where(eq(schema.gpgKeys.id, body.keyId))
+        .all()[0];
+      if (!key) throw new AppError('NOT_FOUND', 'key not found', 404);
+      assignRepoKey(repoRow.id, key.id);
+      fingerprint = key.fingerprint;
+      method = 'pool';
+      recordAudit(
+        request,
+        'key.assign',
+        { type: 'repo', id: repoRow.id, label: repoRow.name },
+        {
+          fingerprint,
+        },
+      );
+    } else if ('generate' in body) {
+      const months = body.generate.expiresInMonths;
+      const expiresAt =
+        months === undefined
+          ? nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS
+          : months === 0
+            ? null
+            : nowSeconds() + months * 30 * 86400;
+      const key = generateSigningKey({ label: body.generate.label, expiresAt });
+      assignRepoKey(repoRow.id, key.id);
+      fingerprint = key.fingerprint;
+      method = 'generate';
+      recordAudit(
+        request,
+        'key.generate',
+        { type: 'repo', id: repoRow.id, label: repoRow.name },
+        {
+          fingerprint,
+          expiresAt,
+        },
+      );
+    } else {
+      try {
+        fingerprint = importRepoKey(
+          repoRow.id,
+          body.privateKey,
+          body.passphrase,
+          body.label ?? repoRow.name,
+        ).fingerprint;
+      } catch (err) {
+        throw new AppError(
+          'BAD_REQUEST',
+          err instanceof Error ? err.message : 'key import failed',
+          400,
+        );
+      }
+      method = 'import';
+      recordAudit(
+        request,
+        'key.import',
+        { type: 'repo', id: repoRow.id, label: repoRow.name },
+        {
+          fingerprint,
+        },
       );
     }
 
@@ -212,7 +411,7 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
       request,
       'key.rotate',
       { type: 'repo', id: repoRow.id, label: repoRow.name },
-      { fingerprint },
+      { fingerprint, method },
     );
     return { success: true, data: { fingerprint, jobIds } };
   });
@@ -222,12 +421,25 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
     const row = resolveRepo(repo);
     requireRepoRole(request.user!, row.id, 'viewer');
     const envs = db.select().from(schema.envs).where(eq(schema.envs.repoId, row.id)).all();
+    const key = activeRepoKey(row.id);
     return {
       success: true,
       data: {
         ...row,
         createdAt: row.createdAt * 1000,
-        envs,
+        envs: envs.map((env) => ({
+          ...env,
+          targets: listTargets(env.id).map(toTargetRef),
+        })),
+        // expiry status lets the UI warn before signing breaks
+        activeKey: key
+          ? {
+              fingerprint: key.fingerprint,
+              label: key.label,
+              expiresAt: key.expiresAt,
+              status: keyExpiryStatus(key.expiresAt),
+            }
+          : null,
         // the caller's effective role decides which settings the UI shows
         yourRole: repoRole(request.user!, row.id),
       },
@@ -289,18 +501,45 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
     const total = all.length;
     const sorted = sortPackages(all, repoRow.type as RepoType);
     const data = sorted.slice((pageNum - 1) * pageSize, pageNum * pageSize);
+    const suites = new Map(listTargets(envRow.id).map((t) => [t.id, t.suite] as const));
 
-    return { success: true, data, pagination: { page: pageNum, pageSize, total } };
+    return {
+      success: true,
+      data: data.map((pkg) => ({
+        ...pkg,
+        targetSuite: pkg.targetId ? (suites.get(pkg.targetId) ?? null) : null,
+      })),
+      pagination: { page: pageNum, pageSize, total },
+    };
   });
 
   fastify.get('/:repo/:env/setup-snippet', async (request) => {
     const { repo, env } = request.params as { repo: string; env: string };
     const row = resolveRepo(repo);
     requireRepoRole(request.user!, row.id, 'viewer');
+    const envRow = resolveEnv(row.id, env);
+    const { target: targetParam } = request.query as { target?: string };
+    const type = row.type as RepoType;
+
+    // deb/rpm: the snippet pins one distribution target.
+    let target: TargetRef | null = null;
+    if (type === 'deb' || type === 'rpm') {
+      const targets = listTargets(envRow.id).map(toTargetRef);
+      if (targets.length === 0) {
+        throw new AppError(
+          'NOT_FOUND',
+          'this environment has no distribution targets; add one first',
+          404,
+        );
+      }
+      target = targetParam ? (targets.find((t) => t.suite === targetParam) ?? null) : targets[0];
+      if (!target) throw new AppError('NOT_FOUND', `target "${targetParam}" not found`, 404);
+    }
+
     const fingerprint = repoFingerprint(row.id);
     if (!fingerprint) throw new AppError('NOT_FOUND', 'repo has no signing key', 404);
     const baseUrl = config.BASE_URL || `http://localhost:${config.PORT}`;
-    const snippet = formats[row.type as RepoType].setupSnippet(row.name, baseUrl, env, fingerprint);
+    const snippet = formats[type].setupSnippet(row.name, baseUrl, env, fingerprint, target);
     return {
       success: true,
       data: snippet,

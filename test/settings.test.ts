@@ -245,12 +245,28 @@ describe.skipIf(process.env.RUN_FULL_TESTS !== '1')('settings keys view', () => 
     });
     expect(res.statusCode).toBe(200);
 
-    const key = res.json().data.find((k: { repo: string }) => k.repo === 'settings-keys-repo');
+    const keys = res.json().data as {
+      label: string;
+      fingerprint: string;
+      algorithm: string | null;
+      publicKey: string;
+      createdAt: number;
+      expiresAt: number | null;
+      expiryStatus: string;
+      repos: { repo: string; active: boolean }[];
+    }[];
+    const key = keys.find((k) =>
+      k.repos.some((link) => link.repo === 'settings-keys-repo' && link.active),
+    );
     expect(key).toBeDefined();
     expect(key.fingerprint).toMatch(/^[A-F0-9]{40}$/);
     expect(typeof key.algorithm === 'string' || key.algorithm === null).toBe(true);
     expect(key.publicKey).toContain('-----BEGIN PGP PUBLIC KEY BLOCK-----');
     expect(key.createdAt).toBeGreaterThan(0);
+    // generated keys now default to a two-year expiry
+    expect(key.expiresAt).toBeGreaterThan(0);
+    expect(['ok', 'expiring']).toContain(key.expiryStatus);
+    expect(key.label).toBe('settings-keys-repo');
     expect(key.publicKey).not.toMatch(/private/i);
   });
 

@@ -17,7 +17,8 @@ import { ensureRepoEnvDir, repoEnvDir } from '../lib/paths.js';
 import { safeFilename } from '../lib/filename.js';
 import { run } from '../lib/exec.js';
 import { detachSign, repoFingerprint } from '../gpg/index.js';
-import type { EnvRef, PackageMeta, ValidationResult } from './types.js';
+import { listTargets, toTargetRef } from '../lib/targets.js';
+import type { EnvRef, PackageMeta, TargetRef, ValidationResult } from './types.js';
 
 function rpmDir(env: EnvRef): string {
   return join(ensureRepoEnvDir(env.repoId, env.id), 'rpm');
@@ -25,6 +26,11 @@ function rpmDir(env: EnvRef): string {
 
 function rpmRoot(env: EnvRef): string {
   return join(repoEnvDir(env.repoId, env.id), 'rpm');
+}
+
+/** A target's repo root; the legacy '' suite keeps the env's rpm root. */
+function targetDir(root: string, target: TargetRef): string {
+  return target.suite ? join(root, safeFilename(target.suite)) : root;
 }
 
 function hasRpmMagic(tmpPath: string): boolean {
@@ -69,11 +75,17 @@ export function validate(tmpPath: string): ValidationResult {
   }
 }
 
-export function ingest(env: EnvRef, tmpPath: string, bytes: Buffer): PackageMeta {
+export function ingest(
+  env: EnvRef,
+  tmpPath: string,
+  bytes: Buffer,
+  target: TargetRef | null,
+): PackageMeta {
+  if (!target) throw new Error('rpm uploads require a distribution target');
   const { name, version, arch } = readRpmMeta(tmpPath);
   const filename = `${safeFilename(name)}-${safeFilename(version)}.${safeFilename(arch)}.rpm`;
 
-  const packagesDir = join(rpmDir(env), 'packages');
+  const packagesDir = join(targetDir(rpmDir(env), target), 'packages');
   mkdirSync(packagesDir, { recursive: true });
   renameSync(tmpPath, join(packagesDir, filename));
 
@@ -90,9 +102,11 @@ export function ingest(env: EnvRef, tmpPath: string, bytes: Buffer): PackageMeta
 export function removePackage(
   env: EnvRef,
   pkg: { filename: string; arch: string | null; ref: string | null },
+  target: TargetRef | null,
 ): void {
+  if (!target) return;
   try {
-    unlinkSync(join(rpmRoot(env), 'packages', pkg.filename));
+    unlinkSync(join(targetDir(rpmRoot(env), target), 'packages', pkg.filename));
   } catch {}
 }
 
@@ -100,42 +114,65 @@ export function promote(
   src: EnvRef,
   dst: EnvRef,
   pkg: { filename: string; arch: string | null; ref: string | null },
+  srcTarget: TargetRef | null,
+  dstTarget: TargetRef | null,
 ): void {
-  const packagesDir = join(rpmDir(dst), 'packages');
+  if (!srcTarget || !dstTarget) throw new Error('rpm promote requires distribution targets');
+  const packagesDir = join(targetDir(rpmDir(dst), dstTarget), 'packages');
   mkdirSync(packagesDir, { recursive: true });
-  linkSync(join(rpmRoot(src), 'packages', pkg.filename), join(packagesDir, pkg.filename));
+  linkSync(
+    join(targetDir(rpmRoot(src), srcTarget), 'packages', pkg.filename),
+    join(packagesDir, pkg.filename),
+  );
 }
 
 export async function rebuild(env: EnvRef, log: (line: string) => void): Promise<void> {
   const root = rpmDir(env);
-  const packagesDir = join(root, 'packages');
-  const hasPackages =
-    existsSync(packagesDir) && readdirSync(packagesDir).some((f) => f.endsWith('.rpm'));
+  const targets = listTargets(env.id).map(toTargetRef);
 
-  if (!hasPackages) {
-    rmSync(join(root, 'repodata'), { recursive: true, force: true });
-    return;
+  // Drop repodata of removed targets (suite subdirectories only; the legacy
+  // '' suite lives at the root, so its packages/repodata dirs are exempt).
+  if (existsSync(root)) {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (entry.name === 'packages' || entry.name === 'repodata') continue;
+      if (entry.isDirectory() && !targets.some((t) => safeFilename(t.suite) === entry.name)) {
+        rmSync(join(root, entry.name), { recursive: true, force: true });
+      }
+    }
   }
-
-  await run(
-    'createrepo_c',
-    ['--update', '--general-compress-type=zstd', root],
-    { env: { ...process.env, LC_ALL: 'C' } },
-    log,
-  );
 
   const fingerprint = repoFingerprint(env.repoId);
   if (!fingerprint) {
     throw new Error('repo has no signing key');
   }
-  await detachSign(
-    env.repoId,
-    fingerprint,
-    join(root, 'repodata', 'repomd.xml'),
-    join(root, 'repodata', 'repomd.xml.asc'),
-    log,
-    true,
-  );
+
+  for (const target of targets) {
+    const dir = targetDir(root, target);
+    const packagesDir = join(dir, 'packages');
+    const hasPackages =
+      existsSync(packagesDir) && readdirSync(packagesDir).some((f) => f.endsWith('.rpm'));
+
+    if (!hasPackages) {
+      rmSync(join(dir, 'repodata'), { recursive: true, force: true });
+      continue;
+    }
+
+    await run(
+      'createrepo_c',
+      ['--update', '--general-compress-type=zstd', dir],
+      { env: { ...process.env, LC_ALL: 'C' } },
+      log,
+    );
+
+    await detachSign(
+      env.repoId,
+      fingerprint,
+      join(dir, 'repodata', 'repomd.xml'),
+      join(dir, 'repodata', 'repomd.xml.asc'),
+      log,
+      true,
+    );
+  }
 }
 
 export function serveHeaders(path: string): Record<string, string> {
@@ -150,11 +187,15 @@ export function setupSnippet(
   baseUrl: string,
   envName: string,
   _fingerprint: string,
+  target?: TargetRef | null,
 ): string {
+  const base = target?.suite
+    ? `${baseUrl}/r/${repoName}/${envName}/rpm/${target.suite}`
+    : `${baseUrl}/r/${repoName}/${envName}/rpm`;
   return `sudo tee /etc/yum.repos.d/${repoName}.repo > /dev/null <<EOF
 [${repoName}]
 name=${repoName}
-baseurl=${baseUrl}/r/${repoName}/${envName}/rpm
+baseurl=${base}
 enabled=1
 gpgcheck=0
 repo_gpgcheck=1

@@ -68,6 +68,17 @@ describe('rpm format', () => {
     expect(snippet).not.toContain('dnf install');
   });
 
+  it('appends the target suite to the snippet baseurl', () => {
+    const snippet = rpm.setupSnippet('myrepo', 'http://localhost:5000', 'stable', 'fpr', {
+      id: 'target-id',
+      suite: 'el9',
+      codename: 'el9',
+      label: 'Enterprise Linux 9',
+      arches: ['x86_64'],
+    });
+    expect(snippet).toContain('baseurl=http://localhost:5000/r/myrepo/stable/rpm/el9');
+  });
+
   it('rejects garbage without touching rpm', () => {
     const tmp = join(tmpdir(), `packrat-rpm-garbage-${randomUUID()}.rpm`);
     writeFileSync(tmp, 'not an rpm package');

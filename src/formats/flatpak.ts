@@ -13,9 +13,9 @@ import { spawnSync } from 'node:child_process';
 import { ensureRepoEnvDir } from '../lib/paths.js';
 import { safeFilename as sanitize } from '../lib/filename.js';
 import { run } from '../lib/exec.js';
-import { gpgHome, repoFingerprint } from '../gpg/index.js';
+import { gpgHome, repoFingerprint, activeRepoKey } from '../gpg/index.js';
 import { config } from '../config.js';
-import type { EnvRef, PackageMeta, RefRename, ValidationResult } from './types.js';
+import type { EnvRef, PackageMeta, RefRename, TargetRef, ValidationResult } from './types.js';
 
 function flatpakDir(env: EnvRef): string {
   return join(ensureRepoEnvDir(env.repoId, env.id), 'flatpak');
@@ -109,7 +109,12 @@ function importBundle(
   return reBranched;
 }
 
-export function ingest(env: EnvRef, tmpPath: string, bytes: Buffer): PackageMeta {
+export function ingest(
+  env: EnvRef,
+  tmpPath: string,
+  bytes: Buffer,
+  _target: TargetRef | null,
+): PackageMeta {
   ensureOstreeRepo(env);
   const repo = ostreeRepo(env);
   const spawnOpts = { encoding: 'utf8' as const, env: { ...process.env, LC_ALL: 'C' } };
@@ -164,6 +169,7 @@ function metainfoVersion(repo: string, ref: string, appId: string): string | nul
 export function removePackage(
   env: EnvRef,
   pkg: { filename: string; arch: string | null; ref: string | null },
+  _target: TargetRef | null,
 ): void {
   const bundlePath = join(bundlesDir(env), pkg.filename);
   try {
@@ -186,6 +192,8 @@ export function promote(
   src: EnvRef,
   dst: EnvRef,
   pkg: { filename: string; arch: string | null; ref: string | null },
+  _srcTarget: TargetRef | null,
+  _dstTarget: TargetRef | null,
 ): void {
   const dest = join(bundlesDir(dst), pkg.filename);
   mkdirSync(bundlesDir(dst), { recursive: true });
@@ -258,6 +266,12 @@ export function renameEnv(env: EnvRef, newName: string): RefRename[] {
   return renames;
 }
 
+function flatpakGpgHome(env: EnvRef): string {
+  const key = activeRepoKey(env.repoId);
+  if (!key) throw new Error('repo has no signing key');
+  return gpgHome(key.id);
+}
+
 async function signAllCommits(
   env: EnvRef,
   fingerprint: string,
@@ -278,7 +292,7 @@ async function signAllCommits(
     const commit = rev.stdout.trim();
     await run(
       'ostree',
-      ['gpg-sign', '--repo', repo, '--gpg-homedir', gpgHome(env.repoId), commit, fingerprint],
+      ['gpg-sign', '--repo', repo, '--gpg-homedir', flatpakGpgHome(env), commit, fingerprint],
       { env: { ...process.env, LC_ALL: 'C' } },
       log,
     );
@@ -298,7 +312,7 @@ export async function rebuild(env: EnvRef, log: (line: string) => void): Promise
 
   await run(
     'flatpak',
-    ['build-update-repo', '--gpg-sign', fingerprint, '--gpg-homedir', gpgHome(env.repoId), repo],
+    ['build-update-repo', '--gpg-sign', fingerprint, '--gpg-homedir', flatpakGpgHome(env), repo],
     { env: { ...process.env, LC_ALL: 'C' } },
     log,
   );
@@ -320,6 +334,7 @@ export function setupSnippet(
   baseUrl: string,
   envName: string,
   _fingerprint: string,
+  _target?: TargetRef | null,
 ): string {
   return `keyfile=$(mktemp)
 curl -fsSL ${baseUrl}/r/${repoName}/${envName}/gpg-public-key -o "$keyfile"

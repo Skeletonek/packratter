@@ -12,12 +12,17 @@ import { generateToken } from '../src/auth/tokens.js';
 import { applyMigrations, db } from '../src/db/index.js';
 import * as schema from '../src/db/schema.js';
 import {
+  activeRepoKey,
   detachSign,
+  generateSigningKey,
+  gpgHome,
   importRepoKey,
+  keyExpiryStatus,
   passphraseFile,
   publicKey,
   publicKeyByFingerprint,
   repoFingerprint,
+  setKeyExpiry,
 } from '../src/gpg/index.js';
 import { buildServer } from '../src/server.js';
 import { commandExists } from './helpers.js';
@@ -136,8 +141,11 @@ describe.skipIf(!commandExists('gpg'))('gpg key import', () => {
       headers: bearer(),
     });
     expect(res.statusCode).toBe(200);
-    const rows = res.json().data as { repo: string; algorithm: string | null }[];
-    const row = rows.find((r) => r.repo === repoName);
+    const rows = res.json().data as {
+      repos: { repo: string; active: boolean }[];
+      algorithm: string | null;
+    }[];
+    const row = rows.find((r) => r.repos.some((l) => l.repo === repoName && l.active));
     expect(row).toBeDefined();
     expect(row!.algorithm).toMatch(/(RSA|EdDSA|ECDSA|DSA|ECDH)/);
   });
@@ -148,9 +156,9 @@ describe.skipIf(!commandExists('gpg'))('gpg key import', () => {
 
     const result = importRepoKey(repoId, armored, 'hunter2');
     expect(result.fingerprint).toBeTruthy();
-    expect(passphraseFile(repoId)).toContain('passphrases');
-    expect(existsSync(passphraseFile(repoId))).toBe(true);
-    expect(statSync(passphraseFile(repoId)).mode & 0o777).toBe(0o600);
+    expect(passphraseFile(result.id)).toContain('passphrases');
+    expect(existsSync(passphraseFile(result.id))).toBe(true);
+    expect(statSync(passphraseFile(result.id)).mode & 0o777).toBe(0o600);
 
     // signing works end to end via the stored passphrase file
     const log = () => {};
@@ -224,11 +232,138 @@ describe.skipIf(!commandExists('gpg'))('gpg key import', () => {
     const protectedKey = makeKey('secret');
     const openKey = makeKey();
 
-    importRepoKey(repoId, protectedKey.armored, 'secret');
-    expect(existsSync(passphraseFile(repoId))).toBe(true);
+    const first = importRepoKey(repoId, protectedKey.armored, 'secret');
+    expect(existsSync(passphraseFile(first.id))).toBe(true);
 
-    importRepoKey(repoId, openKey.armored);
-    expect(existsSync(passphraseFile(repoId))).toBe(false);
+    const second = importRepoKey(repoId, openKey.armored);
+    expect(existsSync(passphraseFile(second.id))).toBe(false);
+  });
+
+  it('drops the private material of a key retired by rotation', () => {
+    const repoId = insertRepo(`key-drop-${randomUUID().slice(0, 8)}`);
+    const first = importRepoKey(repoId, makeKey().armored);
+    expect(existsSync(gpgHome(first.id))).toBe(true);
+
+    const second = importRepoKey(repoId, makeKey().armored);
+    expect(existsSync(gpgHome(second.id))).toBe(true);
+    // the old key no longer signs anything, so its homedir is gone — but its
+    // public half stays downloadable for the transition window.
+    expect(existsSync(gpgHome(first.id))).toBe(false);
+    expect(publicKeyByFingerprint(repoId, first.fingerprint)).toContain(
+      'BEGIN PGP PUBLIC KEY BLOCK',
+    );
+  });
+});
+
+describe.skipIf(!commandExists('gpg'))('key expiry', () => {
+  it('generates keys with the requested expiry and reports the status', () => {
+    const soon = Math.floor(Date.now() / 1000) + 3600;
+    const key = generateSigningKey({ label: 'expiring key', expiresAt: soon });
+    expect(keyExpiryStatus(soon)).toBe('expiring');
+    expect(existsSync(gpgHome(key.id))).toBe(true);
+
+    const never = generateSigningKey({ label: 'forever key' });
+    expect(keyExpiryStatus(null)).toBe('never');
+    expect(existsSync(gpgHome(never.id))).toBe(true);
+  });
+
+  it('changes a generated key expiry through gpg', () => {
+    const key = generateSigningKey({ label: 'set-expiry key' });
+    const row = {
+      id: key.id,
+      fingerprint: key.fingerprint,
+      label: '',
+      expiresAt: null,
+    };
+
+    const soon = Math.floor(Date.now() / 1000) + 90 * 86400;
+    setKeyExpiry(row, soon);
+    expect(keyExpiryStatus(soon)).toBe('expiring');
+
+    setKeyExpiry(row, null);
+    expect(keyExpiryStatus(null)).toBe('never');
+  });
+
+  it('parses the expiry of an imported key', () => {
+    // makeKey builds never-expiring keys; expiry shows up as null
+    const repoId = insertRepo(`key-exp-${randomUUID().slice(0, 8)}`);
+    const { armored } = makeKey();
+    const imported = importRepoKey(repoId, armored);
+    expect(imported.expiresAt).toBeNull();
+    expect(keyExpiryStatus(imported.expiresAt)).toBe('never');
+  });
+
+  it('exposes the active key with its expiry to the repo view', () => {
+    const repoId = insertRepo(`key-view-${randomUUID().slice(0, 8)}`);
+    const { armored, fingerprint } = makeKey();
+    importRepoKey(repoId, armored);
+
+    const key = activeRepoKey(repoId);
+    expect(key?.fingerprint).toBe(fingerprint);
+    expect(key?.expiresAt).toBeNull();
+    expect(keyExpiryStatus(key?.expiresAt ?? null)).toBe('never');
+    expect(repoFingerprint(repoId)).toBe(fingerprint);
+  });
+});
+
+describe.skipIf(!commandExists('gpg'))('key pool API', () => {
+  it('creates a pool key, sets its expiry, and refuses deletion while linked', async () => {
+    const created = await server.inject({
+      method: 'POST',
+      url: '/api/v1/settings/keys',
+      headers: bearer(),
+      payload: { mode: 'generate', label: 'pool key', expiresInMonths: 0 },
+    });
+    expect(created.statusCode).toBe(201);
+    const keyId = created.json().data.id as string;
+    expect(typeof created.json().data.fingerprint).toBe('string');
+
+    const labeled = await server.inject({
+      method: 'PATCH',
+      url: `/api/v1/settings/keys/${keyId}`,
+      headers: bearer(),
+      payload: { label: 'renamed pool key' },
+    });
+    expect(labeled.statusCode).toBe(200);
+    expect(labeled.json().data.label).toBe('renamed pool key');
+
+    // an unassigned pool key can be deleted…
+    const repoName = `key-pool-${randomUUID().slice(0, 8)}`;
+    const repoId = insertRepo(repoName);
+    const res = await server.inject({
+      method: 'POST',
+      url: `/api/v1/repos/${repoName}/key`,
+      headers: bearer(),
+      payload: { keyId },
+    });
+    expect(res.statusCode).toBe(200);
+
+    // …but not while a repo still links it
+    const linked = await server.inject({
+      method: 'DELETE',
+      url: `/api/v1/settings/keys/${keyId}`,
+      headers: bearer(),
+    });
+    expect(linked.statusCode).toBe(409);
+    expect(linked.json().error?.code).toBe('KEY_IN_USE');
+
+    // rotating the repo to a fresh generated key frees the pool key
+    const rotated = await server.inject({
+      method: 'POST',
+      url: `/api/v1/repos/${repoName}/key`,
+      headers: bearer(),
+      payload: { generate: { label: 'replacement', expiresInMonths: 24 } },
+    });
+    expect(rotated.statusCode).toBe(200);
+    expect(typeof rotated.json().data.fingerprint).toBe('string');
+    expect(activeRepoKey(repoId)?.label).toBe('replacement');
+
+    const freed = await server.inject({
+      method: 'DELETE',
+      url: `/api/v1/settings/keys/${keyId}`,
+      headers: bearer(),
+    });
+    expect(freed.statusCode).toBe(200);
   });
 });
 

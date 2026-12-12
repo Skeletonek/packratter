@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, primaryKey } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, primaryKey, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const repos = sqliteTable('repos', {
   id: text().primaryKey(),
@@ -18,13 +18,37 @@ export const envs = sqliteTable('envs', {
     .notNull()
     .references(() => repos.id, { onDelete: 'cascade' }),
   name: text().notNull(),
+  /** pacman/flatpak only: comma-separated arch allowlist; null = unrestricted. */
+  archs: text(),
 });
+
+/** One distribution release an env serves; deb/rpm only. */
+export const envTargets = sqliteTable(
+  'env_targets',
+  {
+    id: text().primaryKey(),
+    envId: text('env_id')
+      .notNull()
+      .references(() => envs.id, { onDelete: 'cascade' }),
+    /** APT suite / directory label; '' keeps the env's rpm root (legacy). */
+    suite: text().notNull(),
+    codename: text().notNull(),
+    label: text().notNull(),
+    /** Comma-separated arch allowlist; '' = no restriction. */
+    arches: text().notNull().default(''),
+    sortIndex: integer('sort_index').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [uniqueIndex('env_targets_env_suite_unique').on(table.envId, table.suite)],
+);
 
 export const packages = sqliteTable('packages', {
   id: text().primaryKey(),
   envId: text('env_id')
     .notNull()
     .references(() => envs.id, { onDelete: 'cascade' }),
+  /** deb/rpm only: which distribution target the package belongs to. */
+  targetId: text('target_id').references(() => envTargets.id, { onDelete: 'cascade' }),
   filename: text().notNull(),
   version: text(),
   arch: text(),
@@ -39,6 +63,12 @@ export const gpgKeys = sqliteTable('gpg_keys', {
   id: text().primaryKey(),
   fingerprint: text().notNull().unique(),
   publicArmored: text('public_armored').notNull(),
+  /** Human-readable name shown in the settings list. */
+  label: text().notNull().default(''),
+  /** Epoch seconds; null = never expires. */
+  expiresAt: integer('expires_at'),
+  /** 'generated' | 'imported'. */
+  source: text().notNull().default('generated'),
   createdAt: integer('created_at').notNull(),
 });
 

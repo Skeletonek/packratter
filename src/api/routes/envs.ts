@@ -7,6 +7,7 @@ import { db } from '../../db/index.js';
 import * as schema from '../../db/schema.js';
 import { AppError } from '../../errors.js';
 import { resolveEnv, resolveRepo } from '../../lib/repos.js';
+import { listTargets } from '../../lib/targets.js';
 import { repoEnvDir } from '../../lib/paths.js';
 import { ensureRepoEnvDir } from '../../lib/paths.js';
 import { formats, type RepoType } from '../../formats/index.js';
@@ -16,15 +17,30 @@ import { recordAudit } from '../../lib/audit.js';
 import { enqueueRebuild } from '../../jobs/queue.js';
 import { sortPackages } from '../../lib/packageSort.js';
 
+const archSchema = z
+  .string()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9_]+$/);
+
 const createEnvSchema = z.object({
   name: z
     .string()
     .min(1)
     .max(32)
     .regex(/^[a-z0-9-]+$/),
+  /** pacman/flatpak only: arch allowlist for the new env; null = unrestricted. */
+  archs: z.array(archSchema).max(32).nullable().optional(),
 });
 
-const renameEnvSchema = createEnvSchema;
+const renameEnvSchema = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(32)
+    .regex(/^[a-z0-9-]+$/),
+  archs: z.array(archSchema).max(32).nullable().optional(),
+});
 
 const envsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/:repo/envs', async (request, reply) => {
@@ -43,7 +59,15 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     const id = randomUUID();
-    db.insert(schema.envs).values({ id, repoId: repoRow.id, name: body.name }).run();
+    const archs = envArchs(repoRow.type, body.archs);
+    db.insert(schema.envs)
+      .values({
+        id,
+        repoId: repoRow.id,
+        name: body.name,
+        ...(archs !== undefined ? { archs } : {}),
+      })
+      .run();
     ensureRepoEnvDir(repoRow.id, id);
 
     reply.status(201);
@@ -81,6 +105,13 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
     const envRow = resolveEnv(repoRow.id, env);
     guardNoRunningJobs(repoRow.id, 'environment');
 
+    const archs = envArchs(repoRow.type, body.archs);
+
+    if (body.name === envRow.name && archs === undefined) {
+      return { success: true, data: { id: envRow.id, name: envRow.name } };
+    }
+
+    let jobId: string | undefined;
     if (body.name !== envRow.name) {
       const clash = db
         .select()
@@ -92,8 +123,9 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // renames may re-point stored package refs; the rebuild afterwards
-      // regenerates the files that embed the env name (flatpak summary, deb
-      // Release suite).
+      // regenerates the files that embed the env name (flatpak summary).
+      // deb dists trees are named after the target suite, not the env, so
+      // they move automatically with the URL.
       const renames =
         formats[repoRow.type as RepoType].renameEnv?.(
           { ...envRow, branchMode: repoRow.branchMode },
@@ -115,10 +147,20 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
         { type: 'env', id: envRow.id, label: `${repoRow.name}/${body.name}` },
         { from: envRow.name, to: body.name },
       );
-      const jobId = await enqueueRebuild(repoRow.id, envRow.id);
-      return { success: true, data: { id: envRow.id, name: body.name, jobId } };
+      jobId = await enqueueRebuild(repoRow.id, envRow.id);
     }
-    return { success: true, data: { id: envRow.id, name: body.name } };
+
+    if (archs !== undefined) {
+      db.update(schema.envs).set({ archs }).where(eq(schema.envs.id, envRow.id)).run();
+      recordAudit(
+        request,
+        'env.archs',
+        { type: 'env', id: envRow.id, label: `${repoRow.name}/${envRow.name}` },
+        { archs },
+      );
+    }
+
+    return { success: true, data: { id: envRow.id, name: body.name, jobId: jobId ?? null } };
   });
 
   fastify.get('/:repo/diff', async (request) => {
@@ -143,6 +185,14 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
       .where(eq(schema.packages.envId, toEnv.id))
       .all();
 
+    const suites = new Map(
+      [...listTargets(fromEnv.id), ...listTargets(toEnv.id)].map((t) => [t.id, t.suite] as const),
+    );
+    const withSuite = (pkg: (typeof fromPkgs)[number]) => ({
+      ...pkg,
+      targetSuite: pkg.targetId ? (suites.get(pkg.targetId) ?? null) : null,
+    });
+
     const toByFilename = new Map(toPkgs.map((p) => [p.filename, p]));
     const fromByFilename = new Map(fromPkgs.map((p) => [p.filename, p]));
 
@@ -152,21 +202,37 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
         onlyInFrom: sortPackages(
           fromPkgs.filter((p) => !toByFilename.has(p.filename)),
           repoRow.type as RepoType,
-        ),
+        ).map(withSuite),
         onlyInTo: sortPackages(
           toPkgs.filter((p) => !fromByFilename.has(p.filename)),
           repoRow.type as RepoType,
-        ),
+        ).map(withSuite),
         different: sortPackages(
           fromPkgs.filter((p) => {
             const other = toByFilename.get(p.filename);
             return other !== undefined && other.sha256 !== p.sha256;
           }),
           repoRow.type as RepoType,
-        ),
+        ).map(withSuite),
       },
     };
   });
 };
+
+/**
+ * Arch allowlists only apply to pacman/flatpak envs; deb/rpm use per-target
+ * allowlists. Returns the value to store, or undefined when nothing changes.
+ */
+function envArchs(type: string, value: string[] | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (type !== 'pacman' && type !== 'flatpak') {
+    throw new AppError(
+      'BAD_REQUEST',
+      'arch allowlists only apply to pacman and flatpak repositories',
+      400,
+    );
+  }
+  return value === null ? null : [...new Set(value)].join(',');
+}
 
 export default envsRoutes;

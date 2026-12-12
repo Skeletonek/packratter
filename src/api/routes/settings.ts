@@ -1,11 +1,20 @@
 import { FastifyPluginAsync } from 'fastify';
 import { spawnSync } from 'node:child_process';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.js';
 import * as schema from '../../db/schema.js';
 import { AppError } from '../../errors.js';
 import { config } from '../../config.js';
+import { nowSeconds } from '../../lib/time.js';
+import {
+  DEFAULT_KEY_EXPIRY_SECONDS,
+  dropPrivateKey,
+  generateSigningKey,
+  importSigningKey,
+  keyExpiryStatus,
+  setKeyExpiry,
+} from '../../gpg/index.js';
 import { requireAdmin } from './auth.js';
 import { recordAudit } from '../../lib/audit.js';
 import { clearDiscoveryCache, loadSsoConfig, ssoEnabled, testDiscovery } from '../../auth/sso.js';
@@ -184,34 +193,184 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
   });
 
   fastify.get('/keys', async () => {
-    const rows = db
+    const keys = db.select().from(schema.gpgKeys).all();
+    const links = db
       .select({
-        repoId: schema.repos.id,
+        keyId: schema.repoKeys.keyId,
         repo: schema.repos.name,
         repoType: schema.repos.type,
-        fingerprint: schema.gpgKeys.fingerprint,
-        publicArmored: schema.gpgKeys.publicArmored,
-        createdAt: schema.gpgKeys.createdAt,
         active: schema.repoKeys.active,
       })
       .from(schema.repoKeys)
-      .innerJoin(schema.gpgKeys, eq(schema.repoKeys.keyId, schema.gpgKeys.id))
       .innerJoin(schema.repos, eq(schema.repoKeys.repoId, schema.repos.id))
       .all();
 
     return {
       success: true,
-      data: rows.map((row) => ({
-        repo: row.repo,
-        repoType: row.repoType,
-        fingerprint: row.fingerprint,
-        active: row.active,
-        algorithm: keyAlgorithm(row.publicArmored),
+      data: keys.map((key) => ({
+        id: key.id,
+        label: key.label,
+        fingerprint: key.fingerprint,
+        source: key.source,
+        algorithm: keyAlgorithm(key.publicArmored),
         // epoch seconds, like every other API row the UI formats itself
-        createdAt: row.createdAt,
-        publicKey: row.publicArmored,
+        createdAt: key.createdAt,
+        expiresAt: key.expiresAt,
+        expiryStatus: keyExpiryStatus(key.expiresAt),
+        publicKey: key.publicArmored,
+        repos: links
+          .filter((link) => link.keyId === key.id)
+          .map((link) => ({ repo: link.repo, repoType: link.repoType, active: link.active })),
       })),
     };
+  });
+
+  const createKeySchema = z.union([
+    z.object({
+      mode: z.literal('generate'),
+      label: z.string().max(64).optional(),
+      /** Months until expiry; 0 = never. */
+      expiresInMonths: z.number().int().min(0).max(1200).optional(),
+    }),
+    z.object({
+      mode: z.literal('import'),
+      label: z.string().max(64).optional(),
+      privateKey: z.string().min(1),
+      passphrase: z.string().optional(),
+    }),
+  ]);
+
+  // Creates a pool key without linking it to any repo yet.
+  fastify.post('/keys', async (request, reply) => {
+    const body = createKeySchema.parse(request.body);
+
+    let key: { id: string; fingerprint: string; expiresAt: number | null };
+    if (body.mode === 'generate') {
+      const months = body.expiresInMonths;
+      const expiresAt =
+        months === undefined
+          ? nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS
+          : months === 0
+            ? null
+            : nowSeconds() + months * 30 * 86400;
+      const generated = generateSigningKey({ label: body.label, expiresAt });
+      key = { id: generated.id, fingerprint: generated.fingerprint, expiresAt };
+      recordAudit(
+        request,
+        'key.generate',
+        { type: 'key', id: key.id, label: body.label ?? '' },
+        {
+          fingerprint: key.fingerprint,
+          expiresAt,
+        },
+      );
+    } else {
+      try {
+        const imported = importSigningKey({
+          armoredPrivate: body.privateKey,
+          passphrase: body.passphrase,
+          label: body.label,
+        });
+        key = imported;
+        recordAudit(
+          request,
+          'key.import',
+          { type: 'key', id: key.id, label: body.label ?? '' },
+          {
+            fingerprint: key.fingerprint,
+          },
+        );
+      } catch (err) {
+        throw new AppError(
+          'BAD_REQUEST',
+          err instanceof Error ? err.message : 'key import failed',
+          400,
+        );
+      }
+    }
+
+    reply.status(201);
+    return { success: true, data: key };
+  });
+
+  const patchKeySchema = z.object({
+    label: z.string().max(64).optional(),
+    /** Epoch seconds; null = never expires. Changing it rewrites the key in gpg. */
+    expiresAt: z.number().int().nullable().optional(),
+  });
+
+  fastify.patch('/keys/:id', async (request) => {
+    const { id } = request.params as { id: string };
+    const body = patchKeySchema.parse(request.body);
+    const row = db.select().from(schema.gpgKeys).where(eq(schema.gpgKeys.id, id)).all()[0];
+    if (!row) throw new AppError('NOT_FOUND', 'key not found', 404);
+
+    const patch: Partial<typeof schema.gpgKeys.$inferInsert> = {};
+    if (body.label !== undefined) patch.label = body.label;
+    if (body.expiresAt !== undefined) {
+      try {
+        setKeyExpiry(
+          {
+            id: row.id,
+            fingerprint: row.fingerprint,
+            label: row.label,
+            expiresAt: row.expiresAt,
+          },
+          body.expiresAt,
+        );
+      } catch (err) {
+        throw new AppError(
+          'BAD_REQUEST',
+          err instanceof Error ? err.message : 'could not change the key expiry',
+          400,
+        );
+      }
+      patch.expiresAt = body.expiresAt;
+    }
+    if (Object.keys(patch).length === 0) {
+      throw new AppError('BAD_REQUEST', 'nothing to update', 400);
+    }
+    db.update(schema.gpgKeys).set(patch).where(eq(schema.gpgKeys.id, id)).run();
+
+    recordAudit(request, 'key.update', { type: 'key', id, label: row.label }, patch);
+    return {
+      success: true,
+      data: db.select().from(schema.gpgKeys).where(eq(schema.gpgKeys.id, id)).all()[0],
+    };
+  });
+
+  fastify.delete('/keys/:id', async (request) => {
+    const { id } = request.params as { id: string };
+    const row = db.select().from(schema.gpgKeys).where(eq(schema.gpgKeys.id, id)).all()[0];
+    if (!row) throw new AppError('NOT_FOUND', 'key not found', 404);
+
+    const links = db
+      .select({ repo: schema.repos.name })
+      .from(schema.repoKeys)
+      .innerJoin(schema.repos, eq(schema.repoKeys.repoId, schema.repos.id))
+      .where(and(eq(schema.repoKeys.keyId, id), eq(schema.repoKeys.active, true)))
+      .all();
+    if (links.length > 0) {
+      // Only active signing blocks deletion; retired (inactive) links are
+      // history kept for the by-fingerprint download and go with the key.
+      throw new AppError(
+        'KEY_IN_USE',
+        `the key still signs ${links.map((l) => l.repo).join(', ')}; rotate those repos to another key first`,
+        409,
+      );
+    }
+
+    dropPrivateKey(id);
+    db.delete(schema.gpgKeys).where(eq(schema.gpgKeys.id, id)).run();
+    recordAudit(
+      request,
+      'key.delete',
+      { type: 'key', id, label: row.label },
+      {
+        fingerprint: row.fingerprint,
+      },
+    );
+    return { success: true };
   });
 };
 

@@ -5,6 +5,9 @@
   import { handleApiError } from '$lib/api.js';
   import { showError } from '$lib/errorStore.js';
   import { toolchain } from '$lib/toolchainStore.js';
+  import { distros, loadDistros, type DistroPreset } from '$lib/distroStore.js';
+  import ArchEditor from '$lib/ArchEditor.svelte';
+  import DistroLogoBox from '$lib/DistroLogoBox.svelte';
 
   interface EnvRef {
     id: string;
@@ -18,6 +21,13 @@
     createdAt: number;
     envs: EnvRef[];
     packageCount: number;
+  }
+
+  interface TargetDraft {
+    suite: string;
+    codename: string;
+    label: string;
+    arches: string[];
   }
 
   const VIEW_KEY = 'repoView';
@@ -38,10 +48,51 @@
   let passphrase = '';
   let loading = true;
   let view = viewFromStorage();
+  let targets: TargetDraft[] = [];
+  let presetChoice = '';
+  let customSuite = '';
+  let customLabel = '';
+  let customArches: string[] = [];
+  let envArchs: string[] = [];
+
+  $: presets = $distros ? (type === 'rpm' ? $distros.rpm : $distros.deb) : [];
+  $: knownArches = $distros?.arches[type] ?? [];
+  $: usesTargets = type === 'deb' || type === 'rpm';
 
   function switchView(next: 'grid' | 'list') {
     view = next;
     localStorage.setItem(VIEW_KEY, next);
+  }
+
+  function addPreset(preset: DistroPreset) {
+    if (targets.some((t) => t.suite === preset.suite)) return;
+    targets = [
+      ...targets,
+      {
+        suite: preset.suite,
+        codename: preset.codename,
+        label: preset.label,
+        arches: [...preset.arches],
+      },
+    ];
+    presetChoice = '';
+  }
+
+  function addCustom() {
+    const suite = customSuite.trim().toLowerCase();
+    if (!suite || targets.some((t) => t.suite === suite)) return;
+    targets = [
+      ...targets,
+      {
+        suite,
+        codename: suite,
+        label: customLabel.trim() || suite,
+        arches: [...customArches],
+      },
+    ];
+    customSuite = '';
+    customLabel = '';
+    customArches = [];
   }
 
   async function load() {
@@ -59,6 +110,8 @@
         name,
         type,
         env: envName.trim() || undefined,
+        ...(usesTargets && targets.length ? { targets } : {}),
+        ...(!usesTargets && envArchs.length ? { envArchs } : {}),
         ...(ownKey && privateKey.trim()
           ? { privateKey: privateKey.trim(), passphrase: passphrase || undefined }
           : {}),
@@ -75,6 +128,8 @@
     ownKey = false;
     privateKey = '';
     passphrase = '';
+    targets = [];
+    envArchs = [];
     await load();
     await goto(resolve(`/repos/${json.data.name}`));
   }
@@ -87,6 +142,7 @@
   }
 
   onMount(() => {
+    loadDistros();
     load().catch((e) => showError('LOAD_FAILED', String(e))).finally(() => (loading = false));
   });
 </script>
@@ -130,12 +186,19 @@
         <div class="col">
           <div class="card h-100 shadow-sm">
             <div class="card-body">
-              <h5 class="card-title">
-                <a href={resolve(`/repos/${repo.name}`)} class="text-decoration-none">{repo.name}</a>
-              </h5>
-              <p class="mb-2"><span class="badge text-bg-secondary">{repo.type}</span></p>
+              <div class="d-flex align-items-start justify-content-between gap-2 mb-2">
+                <h5 class="card-title mb-0">
+                  <a href={resolve(`/repos/${repo.name}`)} class="text-decoration-none">{repo.name}</a>
+                </h5>
+                <DistroLogoBox type={repo.type} />
+              </div>
+              <p class="mb-2">
+                {#each repo.envs as env (env.id)}
+                  <span class="badge text-bg-secondary me-1">{env.name}</span>
+                {/each}
+              </p>
               <p class="card-text small text-body-secondary mb-0">
-                {repo.envs.map((env) => env.name).join(', ')} · {repo.packageCount}
+                {repo.packageCount}
                 package{repo.packageCount === 1 ? '' : 's'}
               </p>
             </div>
@@ -152,8 +215,8 @@
       <table class="table table-hover align-middle">
         <thead>
           <tr>
+            <th></th>
             <th>Name</th>
-            <th>Type</th>
             <th>Environments</th>
             <th>Packages</th>
           </tr>
@@ -161,9 +224,13 @@
         <tbody>
           {#each repos as repo (repo.id)}
             <tr>
+              <td><DistroLogoBox type={repo.type} size="sm" /></td>
               <td><a href={resolve(`/repos/${repo.name}`)} class="text-decoration-none">{repo.name}</a></td>
-              <td><span class="badge text-bg-secondary">{repo.type}</span></td>
-              <td class="small">{repo.envs.map((env) => env.name).join(', ')}</td>
+              <td>
+                {#each repo.envs as env (env.id)}
+                  <span class="badge text-bg-secondary me-1">{env.name}</span>
+                {/each}
+              </td>
               <td>{repo.packageCount}</td>
             </tr>
           {:else}
@@ -222,6 +289,69 @@
           <button type="submit" class="btn btn-primary w-100">Create</button>
         </div>
       </form>
+      {#if usesTargets}
+        <div class="mt-3">
+          <span class="form-label small fw-semibold mb-1 d-block">Distribution targets</span>
+          <p class="small text-body-secondary mb-2">
+            Each target is a separate suite (e.g. <code>noble</code>, <code>bookworm</code>) with its
+            own package pool and arch allowlist. Leave empty for a single legacy suite named after the
+            first environment.
+          </p>
+          {#each targets as t, i (t.suite)}
+            <div class="mb-2 p-2 rounded bg-body-tertiary">
+              <div class="d-flex align-items-center gap-2 mb-1">
+                <span class="fw-semibold small">{t.label || t.suite}</span>
+                <code class="small text-body-secondary">{t.suite}</code>
+                <button
+                  class="btn btn-sm btn-outline-danger ms-auto"
+                  type="button"
+                  aria-label={`Remove ${t.suite}`}
+                  on:click={() => (targets = targets.filter((_, idx) => idx !== i))}
+                >
+                  <i class="bi bi-x-lg"></i>
+                </button>
+              </div>
+              <ArchEditor known={knownArches} bind:value={t.arches} />
+            </div>
+          {/each}
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <select class="form-select form-select-sm w-auto" bind:value={presetChoice}>
+              <option value="">Add from preset…</option>
+              {#each presets as preset (preset.id)}
+                <option value={preset.id}>{preset.label}</option>
+              {/each}
+              <option value="__custom">Custom…</option>
+            </select>
+            {#if presetChoice === '__custom'}
+              <input class="form-control form-control-sm w-auto" style="max-width: 9rem;" placeholder="suite (e.g. noble)" bind:value={customSuite} />
+              <input class="form-control form-control-sm w-auto" style="max-width: 12rem;" placeholder="label (optional)" bind:value={customLabel} />
+              <ArchEditor known={knownArches} bind:value={customArches} />
+              <button class="btn btn-sm btn-outline-primary" type="button" on:click={addCustom}>Add</button>
+            {:else if presetChoice}
+              <button
+                class="btn btn-sm btn-outline-primary"
+                type="button"
+                on:click={() => {
+                  const preset = presets.find((p) => p.id === presetChoice);
+                  if (preset) addPreset(preset);
+                }}
+              >
+                Add target
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="mt-3">
+          <span class="form-label small fw-semibold mb-1 d-block">
+            Architectures <span class="text-body-secondary">(optional allowlist)</span>
+          </span>
+          <ArchEditor known={knownArches} bind:value={envArchs} />
+          <p class="small text-body-secondary mt-1 mb-0">
+            Nothing selected allows every architecture; "any" packages are always accepted.
+          </p>
+        </div>
+      {/if}
       <div class="mt-2">
         <div class="form-check">
           <input id="own-key" type="checkbox" class="form-check-input" bind:checked={ownKey} />

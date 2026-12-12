@@ -6,7 +6,7 @@ Host-only repository manager for `deb`, `rpm`, `pacman` and `flatpak` packages.
 
 **Currently very much work in progress.**
 
-As of now it supports pacman, deb, rpm and flatpak repositories. Create repos, upload packages or bundles then serve everything under `/r/`. Packratter will manage all maintenance stuff like GPG signing and metadata rebuilding. Each repo can have multiple environments and packages can be promoted between them.
+As of now it supports pacman, deb, rpm and flatpak repositories. Create repos, upload packages or bundles then serve everything under `/r/`. Packratter will manage all maintenance stuff like GPG signing and metadata rebuilding. Each repo can have multiple environments and packages can be promoted between them. Deb and rpm environments serve one distribution target per suite (Ubuntu/Debian/Fedora presets or custom suites) with per-target architecture allowlists; pacman and flatpak environments have their own arch allowlists. Signing keys live in a shared pool with configurable expiration — one key can sign several repositories.
 
 The web UI lives at `/app` and is styled with Bootstrap 5, including light and dark themes.
 
