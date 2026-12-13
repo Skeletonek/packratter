@@ -61,7 +61,7 @@ describe('deb format', () => {
 
   it('produces a setup snippet with a signed-by keyring and sources.list entry', () => {
     const snippet = deb.setupSnippet('myrepo', 'http://localhost:5000', 'stable', 'fpr');
-    expect(snippet).toContain('gpg --dearmor');
+    expect(snippet).toContain('sudo curl -fsSL -o /usr/share/keyrings/myrepo.gpg');
     expect(snippet).toContain('signed-by=/usr/share/keyrings/myrepo.gpg');
     expect(snippet).toContain(
       'deb [signed-by=/usr/share/keyrings/myrepo.gpg] http://localhost:5000/r/myrepo/stable/deb stable main',
@@ -69,6 +69,8 @@ describe('deb format', () => {
     expect(snippet).toContain('/etc/apt/sources.list.d/myrepo.list');
     expect(snippet).toContain('apt-get update');
     expect(snippet).not.toContain('apt-get install');
+    // the hang-prone pipe into sudo gpg --dearmor is gone
+    expect(snippet).not.toContain('gpg --dearmor');
   });
 
   it('pins the target suite in the snippet', () => {

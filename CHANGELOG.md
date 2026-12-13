@@ -10,6 +10,7 @@
 
 ### Fixes
 
+- Fixed the apt setup snippet hanging the terminal by rewriting it to a direct key download.
 - Fixed tables covering the card background with the page tint.
 
 ### Updates

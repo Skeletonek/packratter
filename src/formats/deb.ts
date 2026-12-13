@@ -253,8 +253,7 @@ export function setupSnippet(
   target?: TargetRef | null,
 ): string {
   const suite = target?.suite ?? envName;
-  return `curl -fsSL ${baseUrl}/r/${repoName}/${envName}/gpg-public-key \\
-  | sudo gpg --dearmor -o /usr/share/keyrings/${repoName}.gpg
+  return `sudo curl -fsSL -o /usr/share/keyrings/${repoName}.gpg ${baseUrl}/r/${repoName}/${envName}/gpg-public-key
 
 echo "deb [signed-by=/usr/share/keyrings/${repoName}.gpg] ${baseUrl}/r/${repoName}/${envName}/deb ${suite} main" \\
   | sudo tee /etc/apt/sources.list.d/${repoName}.list
