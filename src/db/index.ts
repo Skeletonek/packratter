@@ -14,6 +14,12 @@ sqlite.exec('PRAGMA foreign_keys = ON;');
 
 export const db = drizzle({ client: sqlite });
 
+/** Checkpoint and close so db.sqlite alone is a complete snapshot for backups. */
+export function closeDatabase(): void {
+  sqlite.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  sqlite.close();
+}
+
 export function applyMigrations(): void {
   sqlite.exec(`CREATE TABLE IF NOT EXISTS _migrations (
     name TEXT PRIMARY KEY,

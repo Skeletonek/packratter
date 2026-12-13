@@ -295,7 +295,7 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
 
   const patchKeySchema = z.object({
     label: z.string().max(64).optional(),
-    /** Epoch seconds; null = never expires. Changing it rewrites the key in gpg. */
+    /** Epoch milliseconds (rows are always read in ms); null = never expires. Changing it rewrites the key in gpg. */
     expiresAt: z.number().int().nullable().optional(),
   });
 
@@ -308,6 +308,8 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
     const patch: Partial<typeof schema.gpgKeys.$inferInsert> = {};
     if (body.label !== undefined) patch.label = body.label;
     if (body.expiresAt !== undefined) {
+      // The API speaks milliseconds; gpg and the column store seconds.
+      const seconds = body.expiresAt === null ? null : Math.floor(body.expiresAt / 1000);
       try {
         setKeyExpiry(
           {
@@ -316,7 +318,7 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
             label: row.label,
             expiresAt: row.expiresAt,
           },
-          body.expiresAt,
+          seconds,
         );
       } catch (err) {
         throw new AppError(
@@ -325,7 +327,7 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
           400,
         );
       }
-      patch.expiresAt = body.expiresAt;
+      patch.expiresAt = seconds;
     }
     if (Object.keys(patch).length === 0) {
       throw new AppError('BAD_REQUEST', 'nothing to update', 400);

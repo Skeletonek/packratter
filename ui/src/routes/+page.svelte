@@ -130,6 +130,9 @@
         type: repoType,
         env: envName.trim() || undefined,
         ...(usesTargets && targets.length ? { targets } : {}),
+        ...(usesTargets && targets.length === 0 && envArchs.length
+          ? { defaultTargetArches: envArchs }
+          : {}),
         ...(!usesTargets && envArchs.length ? { envArchs } : {}),
         ...(keyMode === 'own' && privateKey.trim()
           ? { privateKey: privateKey.trim(), passphrase: passphrase || undefined }
@@ -359,6 +362,18 @@
               </button>
             {/if}
           </div>
+          {#if targets.length === 0}
+            <div class="mt-2">
+              <span class="form-label small fw-semibold mb-1 d-block">
+                Architectures <span class="text-body-secondary">(default target)</span>
+              </span>
+              <ArchEditor known={knownArches} bind:value={envArchs} />
+              <p class="small text-body-secondary mt-1 mb-0">
+                Applies to the single target created when no distribution target is added above;
+                nothing selected allows every architecture.
+              </p>
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="mt-3">

@@ -48,21 +48,21 @@ const debPresets: DistroPreset[] = [
     codename: 'resolute',
     arches: ['amd64', 'arm64', 'all'],
   },
+  {
+    id: 'ubuntu-26.10',
+    label: 'Ubuntu 26.10 (stonking)',
+    suite: 'stonking',
+    codename: 'stonking',
+    arches: ['amd64', 'arm64', 'all'],
+  },
 ];
 
 const rpmPresets: DistroPreset[] = [
   {
-    id: 'fedora-42',
-    label: 'Fedora 42',
-    suite: 'fedora-42',
-    codename: 'fedora-42',
-    arches: ['x86_64', 'aarch64'],
-  },
-  {
-    id: 'fedora-43',
-    label: 'Fedora 43',
-    suite: 'fedora-43',
-    codename: 'fedora-43',
+    id: 'el8',
+    label: 'Enterprise Linux 8',
+    suite: 'el8',
+    codename: 'el8',
     arches: ['x86_64', 'aarch64'],
   },
   {
@@ -77,6 +77,20 @@ const rpmPresets: DistroPreset[] = [
     label: 'Enterprise Linux 10',
     suite: 'el10',
     codename: 'el10',
+    arches: ['x86_64', 'aarch64'],
+  },
+  {
+    id: 'fedora-44',
+    label: 'Fedora 44',
+    suite: 'fedora-44',
+    codename: 'fedora-44',
+    arches: ['x86_64', 'aarch64'],
+  },
+  {
+    id: 'fedora-45',
+    label: 'Fedora 45',
+    suite: 'fedora-45',
+    codename: 'fedora-45',
     arches: ['x86_64', 'aarch64'],
   },
 ];

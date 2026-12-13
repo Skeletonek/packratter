@@ -1,19 +1,24 @@
 import { buildServer } from './server.js';
-import { applyMigrations } from './db/index.js';
+import { applyMigrations, closeDatabase } from './db/index.js';
 import { bootstrapAdmin } from './auth/bootstrap.js';
 import { config } from './config.js';
 import { startHousekeeping } from './lib/housekeeping.js';
 import { scanToolchain } from './lib/toolchain.js';
-import { migrateDebPools, migrateGpgHomes } from './lib/dataMigrations.js';
+import { migrateDebPools, migrateGpgHomes, migrateKeyExpiryUnits } from './lib/dataMigrations.js';
+import { resolve } from 'node:path';
 
 async function main() {
   applyMigrations();
   migrateDebPools();
   migrateGpgHomes();
+  migrateKeyExpiryUnits();
   await bootstrapAdmin();
   startHousekeeping();
 
   const server = buildServer();
+  // Surfacing the resolved paths makes a mispointed DATA_DIR (e.g. a relative
+  // ./data landing inside the container filesystem) visible at boot.
+  server.log.info(`data dir: ${resolve(config.DATA_DIR)}, gpg home: ${resolve(config.GPG_ROOT)}`);
 
   for (const [type, cap] of Object.entries(await scanToolchain())) {
     if (!cap.ok) {
@@ -26,7 +31,17 @@ async function main() {
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.on(signal, () => {
       server.log.info(`received ${signal}, shutting down`);
-      void server.close().then(() => process.exit(0));
+      void server
+        .close()
+        .then(() => {
+          try {
+            closeDatabase();
+          } catch (err) {
+            server.log.warn({ err }, 'database close failed');
+          }
+          process.exit(0);
+        })
+        .catch(() => process.exit(0));
     });
   }
 

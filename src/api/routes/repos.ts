@@ -72,6 +72,17 @@ const createRepoSchema = z.object({
     )
     .max(16)
     .optional(),
+  /** deb/rpm: arch allowlist for the default target when no targets are sent. */
+  defaultTargetArches: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(32)
+        .regex(/^[a-z0-9_]+$/),
+    )
+    .max(32)
+    .optional(),
   /** pacman/flatpak: arch allowlist for the first env; null = unrestricted. */
   envArchs: z
     .array(
@@ -159,7 +170,7 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
           }
         } else {
           // Preserve the pre-target behavior for plain API calls.
-          createDefaultTarget(body.type, envId, envName);
+          createDefaultTarget(body.type, envId, envName, body.defaultTargetArches);
         }
       }
 

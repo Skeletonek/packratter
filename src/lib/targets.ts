@@ -145,14 +145,24 @@ export function createTarget(type: RepoType, envId: string, input: TargetInput):
 }
 
 /** The legacy single target when a deb/rpm env was created without targets. */
-export function createDefaultTarget(type: RepoType, envId: string, envName: string): EnvTarget {
+export function createDefaultTarget(
+  type: RepoType,
+  envId: string,
+  envName: string,
+  arches?: string[],
+): EnvTarget {
   // deb: suite/codename = env name, matching pre-0017 behavior. rpm: '' keeps
   // files at the env's rpm root so existing client baseurls stay valid. The
   // suite comes from validated env names, so no re-validation is needed.
   const values =
     type === 'rpm'
-      ? { suite: '', codename: '', label: envName, arches: '' }
-      : { suite: envName, codename: envName, label: envName, arches: '' };
+      ? { suite: '', codename: '', label: envName, arches: formatArchesInput(arches ?? []) }
+      : {
+          suite: envName,
+          codename: envName,
+          label: envName,
+          arches: formatArchesInput(arches ?? []),
+        };
   const row = {
     id: randomUUID(),
     envId,

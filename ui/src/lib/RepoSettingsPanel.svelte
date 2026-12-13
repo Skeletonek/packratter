@@ -4,13 +4,24 @@
   import { showNotice } from '$lib/noticeStore.js';
   import { distros, loadDistros, type DistroPreset } from '$lib/distroStore.js';
   import ArchEditor from '$lib/ArchEditor.svelte';
-  import { usesTargets, type Env, type Member, type Target } from '$lib/types.js';
+  import { formatDate, keyExpiryBadge } from '$lib/format.js';
+  import {
+    DEFAULT_KEY_EXPIRY_MONTHS,
+    EXPIRY_CHOICES,
+    usesTargets,
+    type ActiveKey,
+    type Env,
+    type KeyRow,
+    type Member,
+    type Target,
+  } from '$lib/types.js';
 
   export let repoName: string;
   export let repoType: string;
   export let envs: Env[];
   export let activeEnv: string;
   export let yourRole: string;
+  export let activeKey: ActiveKey | null = null;
   /** flatpak only: owned by the page, saved here. */
   export let branchMode: string;
   export let savedBranchMode: string;
@@ -31,9 +42,24 @@
   let newTargetLabel = '';
   let newTargetArches: string[] = [];
 
+  // key rotation (admin only)
+  let rotating = false;
+  let rotateMode: 'generate' | 'import' | 'pool' = 'generate';
+  let rotateLabel = '';
+  let rotateExpiry = DEFAULT_KEY_EXPIRY_MONTHS;
+  let rotatePrivateKey = '';
+  let rotatePassphrase = '';
+  let rotatePoolKey = '';
+  let poolKeys: KeyRow[] = [];
+
   $: envTargets = envs.find((e) => e.name === activeEnv)?.targets ?? [];
   $: presets = $distros ? (repoType === 'rpm' ? $distros.rpm : $distros.deb) : [];
   $: knownArches = $distros?.arches[repoType] ?? [];
+  $: keyBadge = activeKey === null ? null : keyExpiryBadge(activeKey.status, activeKey.expiresAt);
+  /** Keys that could be made active for this repo. */
+  $: poolKeysForRepo = poolKeys.filter(
+    (k) => !k.repos.some((l) => l.repo === repoName && l.active),
+  );
   // Fresh drafts on every load of the parent; user edits live in between.
   $: archDrafts = Object.fromEntries(envTargets.map((t) => [t.id, [...t.arches]]));
   $: envArchsDraft = envs.find((e) => e.name === activeEnv)?.archs?.split(',').filter(Boolean) ?? [];
@@ -41,6 +67,7 @@
   onMount(() => {
     loadDistros();
     void loadMembers();
+    void loadPoolKeys();
   });
 
   // Silently empty for non-admins: the members API is admin-only and the
@@ -49,6 +76,46 @@
     const res = await fetch(`/api/v1/repos/${repoName}/members`);
     const json = await res.json();
     members = json.success ? (json.data as Member[]) : [];
+  }
+
+  async function loadPoolKeys(): Promise<void> {
+    // Same admin-only silence as loadMembers: non-admins get no pool option.
+    const res = await fetch('/api/v1/settings/keys');
+    const json = await res.json();
+    poolKeys = json.success ? (json.data as KeyRow[]) : [];
+  }
+
+  function startRotate() {
+    rotating = true;
+    rotateMode = 'generate';
+    rotateLabel = '';
+    rotateExpiry = DEFAULT_KEY_EXPIRY_MONTHS;
+    rotatePrivateKey = '';
+    rotatePassphrase = '';
+    rotatePoolKey = poolKeysForRepo[0]?.id ?? '';
+  }
+
+  async function confirmRotate() {
+    const body =
+      rotateMode === 'generate'
+        ? { generate: { label: rotateLabel.trim() || undefined, expiresInMonths: rotateExpiry } }
+        : rotateMode === 'import'
+          ? { privateKey: rotatePrivateKey.trim(), passphrase: rotatePassphrase || undefined }
+          : { keyId: rotatePoolKey };
+    const data = await api(
+      `/api/v1/repos/${repoName}/key`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      'KEY_ROTATE_FAILED',
+    );
+    if (!data) return;
+    rotating = false;
+    showNotice('Key rotated; rebuild jobs are running.');
+    dispatch('changed');
+    await loadPoolKeys();
   }
 
   async function addMember() {
@@ -320,6 +387,103 @@
     </div>
   </div>
 {/if}
+
+  <div class="card shadow-sm mb-4">
+    <div class="card-body">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <h5 class="card-title mb-0">Signing key</h5>
+        {#if keyBadge}
+          <span class="badge {keyBadge.cls}" title={activeKey?.fingerprint}>{keyBadge.text}</span>
+        {/if}
+      </div>
+      {#if activeKey}
+        <p class="small text-body-secondary mb-2">
+          Signs every environment of this repository. Replaced keys stay downloadable by
+          fingerprint so clients pinned to them can transition at their own pace.
+        </p>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <span class="fw-semibold">{activeKey.label || activeKey.fingerprint.slice(0, 16) + '…'}</span>
+          <code class="small">{activeKey.fingerprint}</code>
+        </div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-1">
+          <span class="small text-body-secondary">
+            Expires {activeKey.expiresAt === null ? 'never' : formatDate(activeKey.expiresAt)}
+          </span>
+          <a
+            class="btn btn-sm btn-outline-secondary"
+            href={`/r/${repoName}/${activeEnv}/gpg-public-key`}
+            download="gpg-public-key.asc"
+            title="Download the armored public key"
+          >
+            <i class="bi bi-download me-1"></i>Public key
+          </a>
+        </div>
+      {:else}
+        <p class="small text-body-secondary mb-0">No signing key — metadata is published unsigned.</p>
+      {/if}
+      {#if yourRole === 'admin'}
+        <hr class="my-3" />
+        {#if rotating}
+          <p class="small text-warning mb-2">
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            Metadata is re-signed with the new key. Clients pinned to the old key must install the
+            new one; the old public key stays downloadable by fingerprint.
+          </p>
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <select class="form-select form-select-sm w-auto" bind:value={rotateMode}>
+              <option value="generate">Generate a new key</option>
+              <option value="import">Import a key</option>
+              {#if poolKeysForRepo.length > 0}<option value="pool">Use a pool key</option>{/if}
+            </select>
+            {#if rotateMode === 'generate'}
+              <input class="form-control form-control-sm w-auto" style="max-width: 14rem;" placeholder="label (optional)" bind:value={rotateLabel} />
+              <select class="form-select form-select-sm w-auto" bind:value={rotateExpiry}>
+                {#each EXPIRY_CHOICES as choice (choice.months)}
+                  <option value={choice.months}>{choice.label}</option>
+                {/each}
+              </select>
+            {:else if rotateMode === 'import'}
+              <textarea
+                class="form-control form-control-sm font-monospace w-100 mb-2"
+                rows="4"
+                bind:value={rotatePrivateKey}
+                placeholder="-----BEGIN PGP PRIVATE KEY BLOCK-----"
+              ></textarea>
+              <input
+                class="form-control form-control-sm w-auto"
+                type="password"
+                style="max-width: 260px"
+                bind:value={rotatePassphrase}
+                placeholder="Key passphrase (if any)"
+                autocomplete="new-password"
+              />
+            {:else}
+              <select class="form-select form-select-sm w-auto" bind:value={rotatePoolKey}>
+                {#each poolKeysForRepo as poolKey (poolKey.id)}
+                  <option value={poolKey.id}>{poolKey.label || poolKey.fingerprint.slice(0, 16)}</option>
+                {/each}
+              </select>
+            {/if}
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              disabled={rotateMode === 'import' && !rotatePrivateKey.trim()}
+              on:click={() => void confirmRotate()}
+            >
+              Rotate and re-sign
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" on:click={() => (rotating = false)}>
+              Cancel
+            </button>
+          </div>
+        {:else}
+          <button type="button" class="btn btn-sm btn-outline-primary" on:click={startRotate}>
+            Rotate…
+          </button>
+        {/if}
+      {/if}
+    </div>
+  </div>
 
 {#if yourRole === 'admin' && repoType === 'flatpak'}
   <div class="card shadow-sm mb-4">

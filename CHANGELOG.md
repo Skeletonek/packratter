@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1 — 2026-12-13
+## 0.10.0 — 2026-12-13
 
 ### Changes
 
@@ -8,12 +8,18 @@
 - Added a signing key expiry picker at repository creation.
 - Added a dismissible warning for idle API keys on the Account page.
 - Gave repository cards a warm tint and matched the create section to other cards.
+- Added a signing key card with rotation to the repository settings page.
+- Refreshed the distribution target presets
+- Refreshed GPG Keys list page
+- Logged the resolved data directory at boot and checkpointed the database on shutdown.
 
 ### Fixes
 
 - Fixed the SSO callback redirecting outside the app after a failed sign-in.
 - Fixed the apt setup snippet hanging the terminal by rewriting it to a direct key download.
 - Fixed tables covering the card background with the page tint.
+- Allowed setting architectures for the default target when creating a deb or rpm repository without choosing a target.
+- Fixed key expiry edits storing epoch milliseconds as seconds and showing dates far in the future.
 
 ### Security
 

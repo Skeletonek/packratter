@@ -11,7 +11,6 @@
 
   let keys: KeyRow[] = [];
   let loaded = false;
-  let copied: string | null = null;
 
   // add-key form
   let addMode: 'generate' | 'import' = 'generate';
@@ -67,8 +66,7 @@
 
   function copyPublic(key: KeyRow) {
     void navigator.clipboard?.writeText(key.publicKey);
-    copied = key.fingerprint;
-    setTimeout(() => (copied = null), 2000);
+    showNotice('Public key copied to clipboard.');
   }
 
   function download(key: KeyRow) {
@@ -319,7 +317,7 @@
                     {:else if activeRepo}
                       <span class="badge text-bg-success">signing</span>
                     {:else}
-                      <span class="badge text-bg-secondary">in pool</span>
+                      <span class="badge text-bg-info">in pool</span>
                     {/if}
                     <span class="badge border text-body-secondary ms-1">{key.source}</span>
                   </td>
@@ -358,9 +356,11 @@
                     <button
                       type="button"
                       class="btn btn-sm btn-outline-secondary me-1"
+                      title="Copy the armored public key"
+                      aria-label="Copy the armored public key"
                       on:click={() => copyPublic(key)}
                     >
-                      {copied === key.fingerprint ? 'Copied' : 'Copy'}
+                      <i class="bi bi-clipboard"></i>
                     </button>
                     <button
                       type="button"
@@ -375,9 +375,10 @@
                       <button
                         type="button"
                         class="btn btn-sm btn-outline-primary ms-1"
+                        title={`Rotate the signing key of ${activeRepo.repo}`}
                         on:click={() => startRotate(activeRepo.repo)}
                       >
-                        Rotate {activeRepo.repo}
+                        Rotate
                       </button>
                     {:else}
                       <button
@@ -387,7 +388,7 @@
                         title={repos.length === 0 ? 'no repositories exist yet' : 'Make this key the signing key of a repository'}
                         on:click={() => startAssign(key)}
                       >
-                        Assign to repo
+                        Assign
                       </button>
                       <button
                         type="button"

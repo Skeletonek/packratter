@@ -127,6 +127,27 @@ export function migrateGpgHomes(): void {
   }
 }
 
+/**
+ * 0.9.x repair: the keys page sent epoch milliseconds and PATCH /settings/keys
+ * stored them raw, so edited keys expire around year 59000. Values that only
+ * make sense as milliseconds are divided back down. Idempotent: anything
+ * below the sentinel is a plausible epoch second and is left alone.
+ */
+export function migrateKeyExpiryUnits(): void {
+  const MS_SENTINEL = 10_000_000_000;
+  const rows = db
+    .select({ id: schema.gpgKeys.id, expiresAt: schema.gpgKeys.expiresAt })
+    .from(schema.gpgKeys)
+    .all();
+  for (const row of rows) {
+    if (row.expiresAt === null || row.expiresAt < MS_SENTINEL) continue;
+    db.update(schema.gpgKeys)
+      .set({ expiresAt: Math.floor(row.expiresAt / 1000) })
+      .where(eq(schema.gpgKeys.id, row.id))
+      .run();
+  }
+}
+
 function exportSecret(home: string): string {
   const exp = spawnSync('gpg', ['--homedir', home, '--batch', '--armor', '--export-secret-keys'], {
     encoding: 'utf8',
