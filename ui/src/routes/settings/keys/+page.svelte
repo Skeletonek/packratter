@@ -1,35 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { handleApiError } from '$lib/api.js';
-  import { formatDate } from '$lib/format.js';
+  import { api } from '$lib/api.js';
+  import { formatDate, keyExpiryBadge } from '$lib/format.js';
   import { showNotice } from '$lib/noticeStore.js';
-
-  interface KeyRepo {
-    repo: string;
-    repoType: string;
-    active: boolean;
-  }
-
-  interface KeyRow {
-    id: string;
-    label: string;
-    fingerprint: string;
-    source: string;
-    algorithm: string | null;
-    createdAt: number;
-    expiresAt: number | null;
-    expiryStatus: string;
-    publicKey: string;
-    repos: KeyRepo[];
-  }
-
-  const EXPIRY_CHOICES: { label: string; months: number }[] = [
-    { label: '6 months', months: 6 },
-    { label: '1 year', months: 12 },
-    { label: '2 years', months: 24 },
-    { label: '5 years', months: 60 },
-    { label: 'never', months: 0 },
-  ];
+  import {
+  DEFAULT_KEY_EXPIRY_MONTHS,
+  EXPIRY_CHOICES,
+  type KeyRow,
+} from '$lib/types.js';
 
   let keys: KeyRow[] = [];
   let loaded = false;
@@ -38,20 +16,20 @@
   // add-key form
   let addMode: 'generate' | 'import' = 'generate';
   let addLabel = '';
-  let addExpiry = 24;
+  let addExpiry = DEFAULT_KEY_EXPIRY_MONTHS;
   let addPrivateKey = '';
   let addPassphrase = '';
   let adding = false;
 
   // per-key inline expiry editor
   let expiryEdit: string | null = null;
-  let expiryChoice = 24;
+  let expiryChoice = DEFAULT_KEY_EXPIRY_MONTHS;
 
   // per-repo rotation form
   let rotating: string | null = null;
   let rotateMode: 'generate' | 'import' | 'pool' = 'generate';
   let rotateLabel = '';
-  let rotateExpiry = 24;
+  let rotateExpiry = DEFAULT_KEY_EXPIRY_MONTHS;
   let rotatePrivateKey = '';
   let rotatePassphrase = '';
   let rotatePoolKey = '';
@@ -72,28 +50,19 @@
   onMount(() => void load());
 
   async function load() {
-    const [keysRes, reposRes] = await Promise.all([
-      fetch('/api/v1/settings/keys'),
-      fetch('/api/v1/repos'),
+    const [keyRows, repoRows] = await Promise.all([
+      api<KeyRow[]>('/api/v1/settings/keys', undefined, 'LOAD_FAILED'),
+      api<{ name: string }[]>('/api/v1/repos', undefined, 'LOAD_FAILED'),
     ]);
-    if (keysRes.ok) {
-      keys = (await keysRes.json()).data;
-      loaded = true;
-    } else {
-      handleApiError('LOAD_FAILED', await keysRes.json());
-      return;
-    }
-    if (reposRes.ok) {
-      repos = ((await reposRes.json()).data as { name: string }[]).map((r) => r.name);
-    }
+    if (!keyRows) return;
+    keys = keyRows;
+    loaded = true;
+    repos = (repoRows ?? []).map((r) => r.name);
     if (assigning && !repos.includes(assignRepo)) assigning = null;
   }
 
   function expiryBadge(key: KeyRow) {
-    if (key.expiryStatus === 'expired') return { cls: 'text-bg-danger', text: 'expired' };
-    if (key.expiryStatus === 'expiring')
-      return { cls: 'text-bg-warning', text: `expires ${formatDate(key.expiresAt)}` };
-    return null;
+    return keyExpiryBadge(key.expiryStatus, key.expiresAt);
   }
 
   function copyPublic(key: KeyRow) {
@@ -123,19 +92,19 @@
               privateKey: addPrivateKey.trim(),
               passphrase: addPassphrase || undefined,
             };
-      const res = await fetch('/api/v1/settings/keys', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const json = await res.json();
-      if (!json.success) {
-        handleApiError('KEY_CREATE_FAILED', json);
-        return;
-      }
+      const data = await api<{ id: string; fingerprint: string }>(
+        '/api/v1/settings/keys',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+        'KEY_CREATE_FAILED',
+      );
+      if (!data) return;
       showNotice(
         addMode === 'generate'
-          ? `Key ${json.data.fingerprint.slice(0, 16)}… generated — assign it to a repository below.`
+          ? `Key ${data.fingerprint.slice(0, 16)}… generated — assign it to a repository below.`
           : 'Key imported into the pool.',
       );
       addLabel = '';
@@ -148,20 +117,19 @@
   }
 
   async function applyExpiry(key: KeyRow) {
+    // epoch milliseconds: PATCH /settings/keys/:id takes ms like every row
     const expiresAt =
-      expiryChoice === 0
-        ? null
-        : Math.floor(Date.now() / 1000) + expiryChoice * 30 * 86400;
-    const res = await fetch(`/api/v1/settings/keys/${key.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expiresAt }),
-    });
-    const json = await res.json();
-    if (!json.success) {
-      handleApiError('KEY_EXPIRY_FAILED', json);
-      return;
-    }
+      expiryChoice === 0 ? null : Date.now() + expiryChoice * 30 * 86400_000;
+    const data = await api(
+      `/api/v1/settings/keys/${key.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expiresAt }),
+      },
+      'KEY_EXPIRY_FAILED',
+    );
+    if (data === null) return;
     expiryEdit = null;
     showNotice('Key expiry updated.');
     await load();
@@ -174,12 +142,12 @@
       )
     )
       return;
-    const res = await fetch(`/api/v1/settings/keys/${key.id}`, { method: 'DELETE' });
-    const json = await res.json();
-    if (!json.success) {
-      handleApiError('KEY_DELETE_FAILED', json);
-      return;
-    }
+    const data = await api(
+      `/api/v1/settings/keys/${key.id}`,
+      { method: 'DELETE' },
+      'KEY_DELETE_FAILED',
+    );
+    if (data === null) return;
     showNotice('Key deleted.');
     await load();
   }
@@ -201,16 +169,16 @@
         : rotateMode === 'import'
           ? { privateKey: rotatePrivateKey.trim(), passphrase: rotatePassphrase || undefined }
           : { keyId: rotatePoolKey };
-    const res = await fetch(`/api/v1/repos/${repo}/key`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const json = await res.json();
-    if (!json.success) {
-      handleApiError('KEY_ROTATE_FAILED', json);
-      return;
-    }
+    const data = await api(
+      `/api/v1/repos/${repo}/key`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      'KEY_ROTATE_FAILED',
+    );
+    if (!data) return;
     rotating = null;
     showNotice(`Key rotated for ${repo}; rebuild jobs are running.`);
     await load();
@@ -223,16 +191,16 @@
 
   async function confirmAssign(key: KeyRow) {
     if (!assignRepo) return;
-    const res = await fetch(`/api/v1/repos/${assignRepo}/key`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ keyId: key.id }),
-    });
-    const json = await res.json();
-    if (!json.success) {
-      handleApiError('KEY_ASSIGN_FAILED', json);
-      return;
-    }
+    const data = await api(
+      `/api/v1/repos/${assignRepo}/key`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keyId: key.id }),
+      },
+      'KEY_ASSIGN_FAILED',
+    );
+    if (!data) return;
     assigning = null;
     showNotice(`Key assigned to ${assignRepo}; rebuild jobs are running.`);
     await load();

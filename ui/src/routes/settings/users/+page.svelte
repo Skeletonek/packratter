@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { type UserInfo, handleApiError } from '$lib/api.js';
+  import { api, type UserInfo } from '$lib/api.js';
   import { user } from '$lib/userStore.js';
 
   interface ManagedUser extends UserInfo {
@@ -24,19 +24,16 @@
   onMount(() => void load());
 
   async function load() {
-    const res = await fetch('/api/v1/users');
-    if (res.ok) {
-      users = (await res.json()).data;
-    } else {
-      handleApiError('LOAD_FAILED', await res.json());
-    }
+    const data = await api<ManagedUser[]>('/api/v1/users', undefined, 'LOAD_FAILED');
+    if (!data) return;
+    users = data;
   }
 
   async function createUser() {
     creating = true;
     createdPassword = null;
     try {
-      const res = await fetch('/api/v1/users', {
+      const data = await api<{ login: string; password: string }>('/api/v1/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -46,42 +43,33 @@
           password: newPassword.trim() || undefined,
           role: newRole,
         }),
-      });
-      const json = await res.json();
-      if (json.success) {
-        showOncePassword(json.data.login, json.data.password);
-        newLogin = '';
-        newDisplayName = '';
-        newEmail = '';
-        newPassword = '';
-        createOpen = false;
-        await load();
-      } else {
-        handleApiError('USER_REJECTED', json);
-      }
+      }, 'USER_REJECTED');
+      if (!data) return;
+      showOncePassword(data.login, data.password);
+      newLogin = '';
+      newDisplayName = '';
+      newEmail = '';
+      newPassword = '';
+      createOpen = false;
+      await load();
     } finally {
       creating = false;
     }
   }
 
   async function updateUser(target: ManagedUser, patch: Record<string, unknown>) {
-    const res = await fetch(`/api/v1/users/${target.id}`, {
+    const data = await api(`/api/v1/users/${target.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
-    });
-    if (!res.ok) {
-      handleApiError('USER_REJECTED', await res.json());
-      await load();
-    }
+    }, 'USER_REJECTED');
+    if (data === null) await load();
   }
 
   async function removeUser(target: ManagedUser) {
     if (!confirm(`Delete user "${target.login}"? Their API keys and sessions are removed with them.`)) return;
-    const res = await fetch(`/api/v1/users/${target.id}`, { method: 'DELETE' });
-    if (!res.ok) {
-      handleApiError('USER_REJECTED', await res.json());
-    }
+    const data = await api(`/api/v1/users/${target.id}`, { method: 'DELETE' }, 'USER_REJECTED');
+    if (data === null) return;
     await load();
   }
 
@@ -92,13 +80,13 @@
 
   async function resetPassword(target: ManagedUser) {
     if (!confirm(`Reset the password of "${target.login}"? An old one won't work anymore.`)) return;
-    const res = await fetch(`/api/v1/users/${target.id}/password`, { method: 'POST' });
-    const json = await res.json();
-    if (json.success) {
-      showOncePassword(json.data.login, json.data.password);
-    } else {
-      handleApiError('PASSWORD_RESET_FAILED', json);
-    }
+    const data = await api<{ login: string; password: string }>(
+      `/api/v1/users/${target.id}/password`,
+      { method: 'POST' },
+      'PASSWORD_RESET_FAILED',
+    );
+    if (!data) return;
+    showOncePassword(data.login, data.password);
   }
 </script>
 

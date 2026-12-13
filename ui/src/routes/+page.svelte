@@ -2,26 +2,18 @@
   import { onMount } from 'svelte';
   import { resolve } from '$app/paths';
   import { goto } from '$app/navigation';
-  import { handleApiError } from '$lib/api.js';
+  import { api } from '$lib/api.js';
   import { showError } from '$lib/errorStore.js';
   import { toolchain } from '$lib/toolchainStore.js';
   import { distros, loadDistros, type DistroPreset } from '$lib/distroStore.js';
   import ArchEditor from '$lib/ArchEditor.svelte';
   import DistroLogoBox from '$lib/DistroLogoBox.svelte';
-
-  interface EnvRef {
-    id: string;
-    name: string;
-  }
-
-  interface Repo {
-    id: string;
-    name: string;
-    type: string;
-    createdAt: number;
-    envs: EnvRef[];
-    packageCount: number;
-  }
+  import {
+    DEFAULT_KEY_EXPIRY_MONTHS,
+    EXPIRY_CHOICES,
+    usesTargets as typeUsesTargets,
+    type Repo,
+  } from '$lib/types.js';
 
   interface TargetDraft {
     suite: string;
@@ -46,20 +38,12 @@
     return 'grid';
   };
 
-  const KEY_EXPIRY_CHOICES: { label: string; months: number }[] = [
-    { label: '6 months', months: 6 },
-    { label: '1 year', months: 12 },
-    { label: '2 years', months: 24 },
-    { label: '5 years', months: 60 },
-    { label: 'never', months: 0 },
-  ];
-
   let repos: Repo[] = [];
   let name = '';
-  let type = 'pacman';
+  let repoType = 'pacman';
   let envName = '';
   let keyMode: 'generate' | 'own' | 'pool' = 'generate';
-  let keyExpiry = 24;
+  let keyExpiry = DEFAULT_KEY_EXPIRY_MONTHS;
   let privateKey = '';
   let passphrase = '';
   let poolKeys: PoolKeyOption[] = [];
@@ -73,9 +57,9 @@
   let customArches: string[] = [];
   let envArchs: string[] = [];
 
-  $: presets = $distros ? (type === 'rpm' ? $distros.rpm : $distros.deb) : [];
-  $: knownArches = $distros?.arches[type] ?? [];
-  $: usesTargets = type === 'deb' || type === 'rpm';
+  $: presets = $distros ? (repoType === 'rpm' ? $distros.rpm : $distros.deb) : [];
+  $: knownArches = $distros?.arches[repoType] ?? [];
+  $: usesTargets = typeUsesTargets(repoType);
 
   function switchView(next: 'grid' | 'list') {
     view = next;
@@ -114,20 +98,20 @@
   }
 
   async function load() {
-    const res = await fetch('/api/v1/repos');
-    const json = await res.json();
-    if (!json.success) throw new Error(json.error?.message ?? 'load failed');
-    repos = json.data;
+    const data = await api<Repo[]>('/api/v1/repos', undefined, 'LOAD_FAILED');
+    if (!data) return;
+    repos = data;
   }
 
   async function loadKeys() {
-    // The keys endpoint is admin-only; non-admins simply get no pool option.
+    // The keys endpoint is admin-only and this fetch is optional: non-admins
+    // simply get no pool option, so failures stay silent.
     try {
       const res = await fetch('/api/v1/settings/keys');
       if (!res.ok) return;
       const json = await res.json();
       if (json.success) {
-        poolKeys = json.data;
+        poolKeys = json.data as PoolKeyOption[];
         if (!poolKeys.some((k) => k.id === chosenKeyId)) {
           chosenKeyId = poolKeys[0]?.id ?? '';
         }
@@ -138,12 +122,12 @@
   }
 
   async function createRepo() {
-    const res = await fetch('/api/v1/repos', {
+    const data = await api<{ name: string }>('/api/v1/repos', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name,
-        type,
+        type: repoType,
         env: envName.trim() || undefined,
         ...(usesTargets && targets.length ? { targets } : {}),
         ...(!usesTargets && envArchs.length ? { envArchs } : {}),
@@ -153,36 +137,32 @@
         ...(keyMode === 'generate' ? { keyExpiresInMonths: keyExpiry } : {}),
         ...(keyMode === 'pool' && chosenKeyId ? { keyId: chosenKeyId } : {}),
       }),
-    });
-    const json = await res.json();
-    if (!json.success) {
-      handleApiError('CREATE_FAILED', json);
-      return;
-    }
+    }, 'CREATE_FAILED');
+    if (!data) return;
     name = '';
     envName = '';
-    type = 'pacman';
+    repoType = 'pacman';
     keyMode = 'generate';
-    keyExpiry = 24;
+    keyExpiry = DEFAULT_KEY_EXPIRY_MONTHS;
     privateKey = '';
     passphrase = '';
     targets = [];
     envArchs = [];
     await load();
-    await goto(resolve(`/repos/${json.data.name}`));
+    await goto(resolve(`/repos/${data.name}`));
   }
 
-  function typeLabel(name: string, cap: { ok: boolean; missing: string[]; disabledByConfig: boolean } | undefined): string {
-    if (!cap) return name;
-    if (cap.disabledByConfig) return `${name} (disabled)`;
-    if (!cap.ok) return `${name} (unavailable: missing ${cap.missing.join(', ')})`;
-    return name;
+  function typeLabel(label: string, cap: { ok: boolean; missing: string[]; disabledByConfig: boolean } | undefined): string {
+    if (!cap) return label;
+    if (cap.disabledByConfig) return `${label} (disabled)`;
+    if (!cap.ok) return `${label} (unavailable: missing ${cap.missing.join(', ')})`;
+    return label;
   }
 
   onMount(() => {
     loadDistros();
     loadKeys();
-    load().catch((e) => showError('LOAD_FAILED', String(e))).finally(() => (loading = false));
+    load().finally(() => (loading = false));
   });
 </script>
 
@@ -297,7 +277,7 @@
         </div>
         <div class="col-md-3">
           <label for="repo-type" class="form-label">Type</label>
-          <select id="repo-type" class="form-select" bind:value={type}>
+          <select id="repo-type" class="form-select" bind:value={repoType}>
             {#each Object.entries($toolchain ?? {}) as [name, cap] (name)}
               <option
                 value={name}
@@ -404,7 +384,7 @@
           <div class="d-flex align-items-center gap-2 mt-1">
             <label for="key-expiry" class="small text-body-secondary mb-0">Expires</label>
             <select id="key-expiry" class="form-select form-select-sm w-auto" bind:value={keyExpiry}>
-              {#each KEY_EXPIRY_CHOICES as choice (choice.months)}
+              {#each EXPIRY_CHOICES as choice (choice.months)}
                 <option value={choice.months}>{choice.label}</option>
               {/each}
             </select>

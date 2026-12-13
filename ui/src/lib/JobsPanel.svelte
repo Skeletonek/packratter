@@ -1,30 +1,22 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { handleApiError } from '$lib/api.js';
+  import { api } from '$lib/api.js';
   import { formatDate } from '$lib/format.js';
+  import type { JobInfo } from '$lib/types.js';
 
   export let repoName: string;
 
-  interface Job {
-    id: string;
-    status: string;
-    log: string;
-    errorCode: string | null;
-    errorMessage: string | null;
-    createdAt: number;
-  }
-
-  let jobs: Job[] = [];
+  let jobs: JobInfo[] = [];
   let timer: ReturnType<typeof setInterval> | undefined;
 
   async function load() {
-    const res = await fetch(`/api/v1/jobs?repo=${repoName}`);
-    const json = await res.json();
-    if (!json.success) {
-      handleApiError('JOBS_FAILED', json);
-      return;
-    }
-    jobs = json.data;
+    const data = await api<JobInfo[]>(
+      `/api/v1/jobs?repo=${encodeURIComponent(repoName)}`,
+      undefined,
+      'JOBS_FAILED',
+    );
+    if (!data) return;
+    jobs = data;
     const active = jobs.some((j) => j.status === 'pending' || j.status === 'running');
     if (active && !timer) {
       timer = setInterval(() => void load(), 1500);
@@ -35,19 +27,17 @@
   }
 
   async function retry(jobId: string) {
-    const res = await fetch(`/api/v1/jobs/${jobId}/retry`, {
-      method: 'POST',
-    });
-    const json = await res.json();
-    if (!json.success) {
-      handleApiError('RETRY_FAILED', json);
-      return;
-    }
+    const data = await api(
+      `/api/v1/jobs/${jobId}/retry`,
+      { method: 'POST' },
+      'RETRY_FAILED',
+    );
+    if (data === null) return;
     await load();
   }
 
   onMount(() => {
-    load().catch(() => {});
+    void load();
   });
 
   onDestroy(() => {

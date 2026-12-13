@@ -55,6 +55,7 @@
           type={current.masked ? 'password' : 'text'}
           bind:value
           required
+          aria-label={current.title}
           autocomplete={current.masked ? 'current-password' : 'off'}
         />
       </div>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { handleApiError } from '$lib/api.js';
+  import { api } from '$lib/api.js';
   import { showNotice } from '$lib/noticeStore.js';
 
   interface SsoView {
@@ -42,12 +42,8 @@
   onMount(() => void load());
 
   async function load() {
-    const res = await fetch('/api/v1/settings/sso');
-    if (!res.ok) {
-      handleApiError('LOAD_FAILED', await res.json());
-      return;
-    }
-    const s: SsoView = (await res.json()).data;
+    const s = await api<SsoView>('/api/v1/settings/sso', undefined, 'LOAD_FAILED');
+    if (!s) return;
     issuer = s.issuer;
     clientId = s.clientId;
     scopes = s.scopes;
@@ -77,16 +73,16 @@
       const trimmedSecret = clientSecret.trim();
       if (trimmedSecret) payload.clientSecret = trimmedSecret;
 
-      const res = await fetch('/api/v1/settings/sso', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json();
-      if (!json.success) {
-        handleApiError('SSO_SAVE_FAILED', json);
-        return;
-      }
+      const data = await api(
+        '/api/v1/settings/sso',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        'SSO_SAVE_FAILED',
+      );
+      if (data === null) return;
       clientSecret = '';
       testResult = null;
       showNotice('OIDC configuration saved.');
@@ -100,17 +96,17 @@
     testing = true;
     testResult = null;
     try {
-      const res = await fetch('/api/v1/settings/sso/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ issuer: issuer.trim() }),
-      });
-      const json = await res.json();
-      if (!json.success) {
-        handleApiError('SSO_TEST_FAILED', json);
-        return;
-      }
-      testResult = json.data as TestResult;
+      const data = await api<TestResult>(
+        '/api/v1/settings/sso/test',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ issuer: issuer.trim() }),
+        },
+        'SSO_TEST_FAILED',
+      );
+      if (!data) return;
+      testResult = data;
     } finally {
       testing = false;
     }

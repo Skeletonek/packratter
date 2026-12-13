@@ -4,6 +4,7 @@ import { showError } from './errorStore.js';
 
 export interface ApiEnvelope {
   success?: boolean;
+  data?: unknown;
   error?: { code?: string; message?: string };
 }
 
@@ -27,4 +28,29 @@ export function handleApiError(prefix: string, json: ApiEnvelope) {
     return;
   }
   showError(code, json.error?.message ?? 'Unexpected server response');
+}
+
+/**
+ * The one fetch idiom: parse the envelope, route failures through the error
+ * dialog (including the UNAUTHORIZED → login redirect) and hand back the
+ * payload, or null so callers can bail early.
+ */
+export async function api<T>(
+  url: string,
+  init?: RequestInit,
+  prefix = 'REQUEST_FAILED',
+): Promise<T | null> {
+  const res = await fetch(url, init);
+  let json: ApiEnvelope;
+  try {
+    json = await res.json();
+  } catch {
+    showError(prefix, `${res.status} ${res.statusText || 'request failed'}`);
+    return null;
+  }
+  if (!json.success) {
+    handleApiError(prefix, json);
+    return null;
+  }
+  return json.data as T;
 }

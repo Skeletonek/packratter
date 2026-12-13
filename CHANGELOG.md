@@ -1,17 +1,25 @@
 # Changelog
 
-## 0.10.0 — 2026-12-13
+## 0.9.1 — 2026-12-13
 
 ### Changes
 
 - Added pool key assignment from the keys page and at repository creation.
 - Added a signing key expiry picker at repository creation.
+- Added a dismissible warning for idle API keys on the Account page.
 - Gave repository cards a warm tint and matched the create section to other cards.
 
 ### Fixes
 
+- Fixed the SSO callback redirecting outside the app after a failed sign-in.
 - Fixed the apt setup snippet hanging the terminal by rewriting it to a direct key download.
 - Fixed tables covering the card background with the page tint.
+
+### Security
+
+- TOTP codes can no longer be replayed against factor-management routes.
+- Login responses no longer reveal whether a login exists.
+- API keys without an expiry are never deleted; unused ones are surfaced on the Account page instead.
 
 ### Updates
 

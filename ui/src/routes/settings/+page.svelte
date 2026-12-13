@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { handleApiError } from '$lib/api.js';
+  import { api } from '$lib/api.js';
 
   interface EnvSetting {
     key: string;
@@ -13,13 +13,10 @@
   let loaded = false;
 
   onMount(async () => {
-    const res = await fetch('/api/v1/settings/env');
-    if (res.ok) {
-      entries = (await res.json()).data;
-      loaded = true;
-    } else {
-      handleApiError('LOAD_FAILED', await res.json());
-    }
+    const data = await api<EnvSetting[]>('/api/v1/settings/env', undefined, 'LOAD_FAILED');
+    if (!data) return;
+    entries = data;
+    loaded = true;
   });
 </script>
 

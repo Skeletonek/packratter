@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { type UserInfo, handleApiError } from '$lib/api.js';
+  import type { PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
+  import { api, handleApiError, type UserInfo } from '$lib/api.js';
   import { askInput } from '$lib/promptStore.js';
   import { setUser } from '$lib/userStore.js';
 
@@ -44,141 +45,133 @@
   let totpPending = false;
   let webauthnKeys: WebAuthnKey[] = [];
   let totpSecret: string | null = null;
-  let totpUri: string | null = null;
   let totpQrDataUrl: string | null = null;
   let totpCodeInput = '';
   let recoveryCodes: string[] | null = null;
 
+  // Idle API keys are never deleted server-side ("never expires" means
+  // never), so the Account page warns about them; dismissing hides the
+  // warning until a new unused key shows up.
+  const UNUSED_KEYS_DISMISSED = 'packratter-unused-key-warnings';
+  const UNUSED_AFTER_MS = 90 * 86400_000;
+
+  $: unusedKeys = keys.filter(
+    (k) =>
+      (k.lastUsedAt === null || k.lastUsedAt < Date.now() - UNUSED_AFTER_MS) &&
+      (k.expiresAt === null || k.expiresAt > Date.now()),
+  );
+  $: dismissedUnused = new Set<string>(
+    JSON.parse(localStorage.getItem(UNUSED_KEYS_DISMISSED) ?? '[]'),
+  );
+  $: visibleUnusedKeys = unusedKeys.filter((k) => !dismissedUnused.has(k.id));
+
+  function dismissUnusedWarning() {
+    const ids = [...new Set([...dismissedUnused, ...unusedKeys.map((k) => k.id)])];
+    localStorage.setItem(UNUSED_KEYS_DISMISSED, JSON.stringify(ids));
+    dismissedUnused = new Set(ids);
+  }
+
   onMount(async () => {
-    const res = await fetch('/api/v1/me');
-    if (res.ok) {
-      const me: UserInfo = (await res.json()).data;
-      login = me.login;
-      displayName = me.displayName ?? '';
-      email = me.email ?? '';
-      hasPassword = me.hasPassword !== false;
-      setUser(me);
-    } else {
-      handleApiError('LOAD_FAILED', await res.json());
-    }
+    const me = await api<UserInfo>('/api/v1/me', undefined, 'LOAD_FAILED');
+    if (!me) return;
+    login = me.login;
+    displayName = me.displayName ?? '';
+    email = me.email ?? '';
+    hasPassword = me.hasPassword !== false;
+    setUser(me);
     await Promise.all([loadKeys(), loadSessions(), load2fa()]);
   });
 
   async function loadKeys() {
-    const res = await fetch('/api/v1/keys');
-    if (res.ok) {
-      keys = (await res.json()).data;
-    } else {
-      handleApiError('LOAD_FAILED', await res.json());
-    }
+    const data = await api<ApiKey[]>('/api/v1/keys', undefined, 'LOAD_FAILED');
+    if (!data) return;
+    keys = data;
   }
 
   async function loadSessions() {
-    const res = await fetch('/api/v1/sessions');
-    if (res.ok) {
-      sessions = (await res.json()).data;
-    } else {
-      handleApiError('LOAD_FAILED', await res.json());
-    }
+    const data = await api<Session[]>('/api/v1/sessions', undefined, 'LOAD_FAILED');
+    if (!data) return;
+    sessions = data;
   }
 
   async function load2fa() {
-    const res = await fetch('/api/v1/me/2fa');
-    if (res.ok) {
-      const data = (await res.json()).data;
-      totpEnabled = data.totpEnabled;
-      totpPending = data.totpPending;
-      webauthnKeys = data.webauthnKeys;
-    } else {
-      handleApiError('LOAD_FAILED', await res.json());
-    }
+    const data = await api<{
+      totpEnabled: boolean;
+      totpPending: boolean;
+      webauthnKeys: WebAuthnKey[];
+    }>('/api/v1/me/2fa', undefined, 'LOAD_FAILED');
+    if (!data) return;
+    totpEnabled = data.totpEnabled;
+    totpPending = data.totpPending;
+    webauthnKeys = data.webauthnKeys;
   }
 
   async function saveProfile() {
     profileSaved = false;
-    const res = await fetch('/api/v1/me', {
+    const me = await api<UserInfo>('/api/v1/me', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ login, displayName, email }),
-    });
-    if (res.ok) {
-      profileSaved = true;
-      // server echo keeps the store and the form in sync (trimmed/normalized)
-      const json = await res.json();
-      const me = json.data as UserInfo;
-      login = me.login;
-      displayName = me.displayName ?? '';
-      email = me.email ?? '';
-      setUser(me);
-    } else {
-      handleApiError('PROFILE_REJECTED', await res.json());
-    }
+    }, 'PROFILE_REJECTED');
+    if (!me) return;
+    profileSaved = true;
+    // server echo keeps the store and the form in sync (trimmed/normalized)
+    login = me.login;
+    displayName = me.displayName ?? '';
+    email = me.email ?? '';
+    setUser(me);
   }
 
   async function changePassword() {
     passwordSaved = false;
-    const res = await fetch('/api/v1/me/password', {
+    const data = await api('/api/v1/me/password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ current: currentPassword, next: nextPassword }),
-    });
-    if (res.ok) {
-      passwordSaved = true;
-      currentPassword = '';
-      nextPassword = '';
-    } else {
-      handleApiError('PASSWORD_REJECTED', await res.json());
-    }
+    }, 'PASSWORD_REJECTED');
+    if (data === null) return;
+    passwordSaved = true;
+    currentPassword = '';
+    nextPassword = '';
   }
 
   async function createKey() {
     creating = true;
     try {
-      const res = await fetch('/api/v1/keys', {
+      const data = await api<{ token: string }>('/api/v1/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(keyExpiryDays ? { expiresInDays: keyExpiryDays } : {}),
-      });
-      const json = await res.json();
-      if (json.success) {
-        newKey = json.data.token;
-        await loadKeys();
-      } else {
-        handleApiError('KEY_REJECTED', json);
-      }
+      }, 'KEY_REJECTED');
+      if (!data) return;
+      newKey = data.token;
+      await loadKeys();
     } finally {
       creating = false;
     }
   }
 
   async function revokeKey(id: string) {
-    const res = await fetch(`/api/v1/keys/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
-      handleApiError('KEY_REVOKE_FAILED', await res.json());
-    }
+    const data = await api(`/api/v1/keys/${id}`, { method: 'DELETE' }, 'KEY_REVOKE_FAILED');
+    if (data === null) return;
     await loadKeys();
   }
 
   async function revokeSession(id: string) {
-    const res = await fetch(`/api/v1/sessions/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
-      handleApiError('SESSION_REVOKE_FAILED', await res.json());
-    }
+    const data = await api(`/api/v1/sessions/${id}`, { method: 'DELETE' }, 'SESSION_REVOKE_FAILED');
+    if (data === null) return;
     await loadSessions();
   }
 
   async function revokeAllSessions() {
-    const res = await fetch('/api/v1/sessions/revoke-all', { method: 'POST' });
-    if (!res.ok) {
-      handleApiError('SESSION_REVOKE_FAILED', await res.json());
-    }
+    const data = await api('/api/v1/sessions/revoke-all', { method: 'POST' }, 'SESSION_REVOKE_FAILED');
+    if (data === null) return;
     // every session is gone, this one included
-    window.location.href = '/login';
+    window.location.href = '/app/login';
   }
 
   async function setupTotp() {
     totpSecret = null;
-    totpUri = null;
     totpQrDataUrl = null;
     // Factor changes need password proof, not just the session.
     const password = await askInput({
@@ -186,50 +179,48 @@
       message: 'Enter your password to continue.',
     });
     if (password === null) return;
-    const res = await fetch('/api/v1/me/2fa/totp/setup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    });
-    const json = await res.json();
-    if (json.success) {
-      totpSecret = json.data.secret;
-      totpUri = json.data.otpauthUri;
-      // rendered locally — the secret never leaves the browser
-      const QRCode = await import('qrcode');
-      totpQrDataUrl = await QRCode.toDataURL(json.data.otpauthUri, { margin: 1 });
-    } else {
-      handleApiError('TOTP_SETUP_FAILED', json);
-    }
+    const data = await api<{ secret: string; otpauthUri: string }>(
+      '/api/v1/me/2fa/totp/setup',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      },
+      'TOTP_SETUP_FAILED',
+    );
+    if (!data) return;
+    totpSecret = data.secret;
+    // rendered locally — the secret never leaves the browser
+    const QRCode = await import('qrcode');
+    totpQrDataUrl = await QRCode.toDataURL(data.otpauthUri, { margin: 1 });
   }
 
   async function confirmTotp() {
-    const res = await fetch('/api/v1/me/2fa/totp/confirm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: totpCodeInput }),
-    });
-    const json = await res.json();
-    if (json.success) {
-      // TOTP stays off until the codes are confirmed saved (see activateTotp).
-      recoveryCodes = json.data.recoveryCodes;
-      totpSecret = null;
-      totpUri = null;
-      totpCodeInput = '';
-    } else {
-      handleApiError('TOTP_CONFIRM_FAILED', json);
-    }
+    const data = await api<{ recoveryCodes: string[] }>(
+      '/api/v1/me/2fa/totp/confirm',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: totpCodeInput }),
+      },
+      'TOTP_CONFIRM_FAILED',
+    );
+    if (!data) return;
+    // TOTP stays off until the codes are confirmed saved (see activateTotp).
+    recoveryCodes = data.recoveryCodes;
+    totpSecret = null;
+    totpCodeInput = '';
   }
 
   async function activateTotp() {
-    const res = await fetch('/api/v1/me/2fa/totp/activate', { method: 'POST' });
-    const json = await res.json();
-    if (json.success) {
-      recoveryCodes = null;
-      await load2fa();
-    } else {
-      handleApiError('TOTP_ACTIVATE_FAILED', json);
-    }
+    const data = await api(
+      '/api/v1/me/2fa/totp/activate',
+      { method: 'POST' },
+      'TOTP_ACTIVATE_FAILED',
+    );
+    if (data === null) return;
+    recoveryCodes = null;
+    await load2fa();
   }
 
   function downloadCodes() {
@@ -249,30 +240,27 @@
       message: 'Enter an authentication code, a recovery code, or your password.',
     });
     if (code === null) return;
-    const res = await fetch('/api/v1/me/2fa/totp/disable', {
+    const data = await api('/api/v1/me/2fa/totp/disable', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code, password: code }),
-    });
-    if (!res.ok) {
-      handleApiError('TOTP_DISABLE_FAILED', await res.json());
-      return;
-    }
+    }, 'TOTP_DISABLE_FAILED');
+    if (data === null) return;
     recoveryCodes = null;
     await load2fa();
   }
 
   async function registerKey() {
     const { startRegistration } = await import('@simplewebauthn/browser');
-    const startRes = await fetch('/api/v1/me/2fa/webauthn/register/start', { method: 'POST' });
-    const startJson = await startRes.json();
-    if (!startJson.success) {
-      handleApiError('KEY_REGISTER_FAILED', startJson);
-      return;
-    }
+    const options = await api<PublicKeyCredentialCreationOptionsJSON>(
+      '/api/v1/me/2fa/webauthn/register/start',
+      { method: 'POST' },
+      'KEY_REGISTER_FAILED',
+    );
+    if (!options) return;
     let attestation;
     try {
-      attestation = await startRegistration({ optionsJSON: startJson.data });
+      attestation = await startRegistration({ optionsJSON: options });
     } catch (err) {
       // WebAuthn failures (insecure context, origin mismatch, missing key)
       // must not vanish silently — only an explicit cancel is quiet.
@@ -296,16 +284,12 @@
       message: 'Shown in your key list, e.g. "YubiKey 5".',
       masked: false,
     });
-    const finishRes = await fetch('/api/v1/me/2fa/webauthn/register/finish', {
+    const data = await api('/api/v1/me/2fa/webauthn/register/finish', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label: label ?? undefined, password, response: attestation }),
-    });
-    const finishJson = await finishRes.json();
-    if (!finishJson.success) {
-      handleApiError('KEY_REGISTER_FAILED', finishJson);
-      return;
-    }
+    }, 'KEY_REGISTER_FAILED');
+    if (data === null) return;
     await load2fa();
   }
 
@@ -315,15 +299,12 @@
       message: 'Enter your password to continue.',
     });
     if (password === null) return;
-    const res = await fetch(`/api/v1/me/2fa/webauthn/${id}`, {
+    const data = await api(`/api/v1/me/2fa/webauthn/${id}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password }),
-    });
-    if (!res.ok) {
-      handleApiError('KEY_REMOVE_FAILED', await res.json());
-      return;
-    }
+    }, 'KEY_REMOVE_FAILED');
+    if (data === null) return;
     await load2fa();
   }
 </script>
@@ -586,6 +567,24 @@
         Plain bearer tokens for scripts and CI. This is the only time the full token is shown —
         copy it right away.
       </p>
+      {#if visibleUnusedKeys.length > 0}
+        <div class="alert alert-warning py-2 small">
+          <div class="d-flex align-items-start justify-content-between gap-2">
+            <div>
+              <i class="bi bi-exclamation-triangle me-1"></i>
+              Unused API key{visibleUnusedKeys.length === 1 ? '' : 's'}:
+              {visibleUnusedKeys.map((k) => k.prefix + '…').join(', ')} — unused for 90 days or
+              more. Revoke what you no longer need.
+            </div>
+            <button
+              type="button"
+              class="btn-close"
+              aria-label="Dismiss unused key warning"
+              on:click={dismissUnusedWarning}
+            ></button>
+          </div>
+        </div>
+      {/if}
       {#if newKey}
         <div class="input-group input-group-sm mb-3">
           <input class="form-control font-monospace" value={newKey} readonly />

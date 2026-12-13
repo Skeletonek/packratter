@@ -6,10 +6,21 @@ export function formatBytes(n: number): string {
   return `${value.toFixed(1)} ${units[i]}`;
 }
 
-// API rows carry epoch seconds.
+// API rows carry epoch milliseconds.
 export function formatDate(ts: number): string {
-  return new Date(ts * 1000).toLocaleString(undefined, {
+  return new Date(ts).toLocaleString(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
+}
+
+/** Warning/danger badge for a signing key's expiry, from its status. */
+export function keyExpiryBadge(
+  status: string,
+  expiresAt: number | null,
+): { cls: string; text: string } | null {
+  if (status === 'expired') return { cls: 'text-bg-danger', text: 'expired' };
+  if (status === 'expiring')
+    return { cls: 'text-bg-warning', text: `expires ${formatDate(expiresAt)}` };
+  return null;
 }
