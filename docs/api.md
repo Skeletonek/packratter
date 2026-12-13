@@ -195,7 +195,8 @@ To sign with your own GPG key instead of a generated one, pass `privateKey`
 ```
 
 Alternatively pass `keyId` to sign with an existing pool key (see
-Settings → Keys below). Generated keys get a two-year expiry by default.
+Settings → Keys below). Generated keys get a two-year expiry by default;
+pass `keyExpiresInMonths` (0 = never) to choose another period.
 
 An importable key (secret key present, passphrase correct) is required —
 otherwise the repository is not created and `400 BAD_REQUEST` explains why.

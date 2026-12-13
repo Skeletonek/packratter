@@ -30,6 +30,13 @@
     arches: string[];
   }
 
+  interface PoolKeyOption {
+    id: string;
+    label: string;
+    fingerprint: string;
+    repos: { repo: string; active: boolean }[];
+  }
+
   const VIEW_KEY = 'repoView';
   const viewFromStorage = (): 'grid' | 'list' => {
     if (typeof localStorage !== 'undefined') {
@@ -39,13 +46,24 @@
     return 'grid';
   };
 
+  const KEY_EXPIRY_CHOICES: { label: string; months: number }[] = [
+    { label: '6 months', months: 6 },
+    { label: '1 year', months: 12 },
+    { label: '2 years', months: 24 },
+    { label: '5 years', months: 60 },
+    { label: 'never', months: 0 },
+  ];
+
   let repos: Repo[] = [];
   let name = '';
   let type = 'pacman';
   let envName = '';
-  let ownKey = false;
+  let keyMode: 'generate' | 'own' | 'pool' = 'generate';
+  let keyExpiry = 24;
   let privateKey = '';
   let passphrase = '';
+  let poolKeys: PoolKeyOption[] = [];
+  let chosenKeyId = '';
   let loading = true;
   let view = viewFromStorage();
   let targets: TargetDraft[] = [];
@@ -102,6 +120,23 @@
     repos = json.data;
   }
 
+  async function loadKeys() {
+    // The keys endpoint is admin-only; non-admins simply get no pool option.
+    try {
+      const res = await fetch('/api/v1/settings/keys');
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.success) {
+        poolKeys = json.data;
+        if (!poolKeys.some((k) => k.id === chosenKeyId)) {
+          chosenKeyId = poolKeys[0]?.id ?? '';
+        }
+      }
+    } catch {
+      // fall back to generate/import silently
+    }
+  }
+
   async function createRepo() {
     const res = await fetch('/api/v1/repos', {
       method: 'POST',
@@ -112,9 +147,11 @@
         env: envName.trim() || undefined,
         ...(usesTargets && targets.length ? { targets } : {}),
         ...(!usesTargets && envArchs.length ? { envArchs } : {}),
-        ...(ownKey && privateKey.trim()
+        ...(keyMode === 'own' && privateKey.trim()
           ? { privateKey: privateKey.trim(), passphrase: passphrase || undefined }
           : {}),
+        ...(keyMode === 'generate' ? { keyExpiresInMonths: keyExpiry } : {}),
+        ...(keyMode === 'pool' && chosenKeyId ? { keyId: chosenKeyId } : {}),
       }),
     });
     const json = await res.json();
@@ -125,7 +162,8 @@
     name = '';
     envName = '';
     type = 'pacman';
-    ownKey = false;
+    keyMode = 'generate';
+    keyExpiry = 24;
     privateKey = '';
     passphrase = '';
     targets = [];
@@ -143,6 +181,7 @@
 
   onMount(() => {
     loadDistros();
+    loadKeys();
     load().catch((e) => showError('LOAD_FAILED', String(e))).finally(() => (loading = false));
   });
 </script>
@@ -184,7 +223,7 @@
     <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-3 mb-4">
       {#each repos as repo (repo.id)}
         <div class="col">
-          <div class="card h-100 shadow-sm">
+          <div class="card h-100 shadow-sm card-repo">
             <div class="card-body">
               <div class="d-flex align-items-start justify-content-between gap-2 mb-2">
                 <h5 class="card-title mb-0">
@@ -241,7 +280,7 @@
     </div>
   {/if}
 
-  <div class="card shadow-sm card-create">
+  <div class="card shadow-sm">
     <div class="card-body">
       <h5 class="card-title">Create repository</h5>
       <form on:submit|preventDefault={createRepo} class="row g-2 align-items-end">
@@ -353,13 +392,24 @@
         </div>
       {/if}
       <div class="mt-2">
-        <div class="form-check">
-          <input id="own-key" type="checkbox" class="form-check-input" bind:checked={ownKey} />
-          <label for="own-key" class="form-check-label small">
-            Sign with your own GPG key <span class="text-body-secondary">(instead of generating one)</span>
-          </label>
-        </div>
-        {#if ownKey}
+        <label for="key-mode" class="form-label small fw-semibold mb-1">Signing key</label>
+        <select id="key-mode" class="form-select form-select-sm w-auto" bind:value={keyMode}>
+          <option value="generate">Generate a new key</option>
+          <option value="own">Import my own key</option>
+          {#if poolKeys.length > 0}
+            <option value="pool">Use an existing pool key</option>
+          {/if}
+        </select>
+        {#if keyMode === 'generate'}
+          <div class="d-flex align-items-center gap-2 mt-1">
+            <label for="key-expiry" class="small text-body-secondary mb-0">Expires</label>
+            <select id="key-expiry" class="form-select form-select-sm w-auto" bind:value={keyExpiry}>
+              {#each KEY_EXPIRY_CHOICES as choice (choice.months)}
+                <option value={choice.months}>{choice.label}</option>
+              {/each}
+            </select>
+          </div>
+        {:else if keyMode === 'own'}
           <div class="row g-2 mt-1">
             <div class="col-12">
               <textarea
@@ -377,6 +427,21 @@
                 placeholder="Key passphrase (if any)"
                 autocomplete="new-password"
               />
+            </div>
+          </div>
+        {:else if keyMode === 'pool'}
+          <div class="row g-2 mt-1">
+            <div class="col-12 col-sm-6">
+              <select class="form-select form-select-sm" bind:value={chosenKeyId}>
+                {#each poolKeys as key (key.id)}
+                  <option value={key.id}>
+                    {key.label || key.fingerprint.slice(0, 16)}{key.repos.length ? ` (signs ${key.repos.length} repo${key.repos.length === 1 ? '' : 's'})` : ' (unused)'}
+                  </option>
+                {/each}
+              </select>
+              <div class="form-text small">
+                One key can sign several repositories.
+              </div>
             </div>
           </div>
         {/if}

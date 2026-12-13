@@ -56,20 +56,37 @@
   let rotatePassphrase = '';
   let rotatePoolKey = '';
 
-  $: poolKeys = keys.filter((k) => !k.repos.some((r) => r.active));
+  // assign-a-pool-key form (same rotation endpoint, from the key's own row)
+  let assigning: string | null = null;
+  let assignRepo = '';
+  let repos: string[] = [];
+
+  /** Keys that could be made active for this repo. */
+  function poolKeysFor(repo: string): KeyRow[] {
+    return keys.filter((k) => !k.repos.some((l) => l.repo === repo && l.active));
+  }
+
   $: expiringCount = keys.filter((k) => k.expiryStatus === 'expiring' || k.expiryStatus === 'expired')
     .length;
 
   onMount(() => void load());
 
   async function load() {
-    const res = await fetch('/api/v1/settings/keys');
-    if (res.ok) {
-      keys = (await res.json()).data;
+    const [keysRes, reposRes] = await Promise.all([
+      fetch('/api/v1/settings/keys'),
+      fetch('/api/v1/repos'),
+    ]);
+    if (keysRes.ok) {
+      keys = (await keysRes.json()).data;
       loaded = true;
     } else {
-      handleApiError('LOAD_FAILED', await res.json());
+      handleApiError('LOAD_FAILED', await keysRes.json());
+      return;
     }
+    if (reposRes.ok) {
+      repos = ((await reposRes.json()).data as { name: string }[]).map((r) => r.name);
+    }
+    if (assigning && !repos.includes(assignRepo)) assigning = null;
   }
 
   function expiryBadge(key: KeyRow) {
@@ -174,7 +191,7 @@
     rotateExpiry = 24;
     rotatePrivateKey = '';
     rotatePassphrase = '';
-    rotatePoolKey = poolKeys[0]?.id ?? '';
+    rotatePoolKey = poolKeysFor(repo)[0]?.id ?? '';
   }
 
   async function confirmRotate(repo: string) {
@@ -196,6 +213,28 @@
     }
     rotating = null;
     showNotice(`Key rotated for ${repo}; rebuild jobs are running.`);
+    await load();
+  }
+
+  function startAssign(key: KeyRow) {
+    assigning = assigning === key.id ? null : key.id;
+    assignRepo = repos[0] ?? '';
+  }
+
+  async function confirmAssign(key: KeyRow) {
+    if (!assignRepo) return;
+    const res = await fetch(`/api/v1/repos/${assignRepo}/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keyId: key.id }),
+    });
+    const json = await res.json();
+    if (!json.success) {
+      handleApiError('KEY_ASSIGN_FAILED', json);
+      return;
+    }
+    assigning = null;
+    showNotice(`Key assigned to ${assignRepo}; rebuild jobs are running.`);
     await load();
   }
 </script>
@@ -375,6 +414,15 @@
                     {:else}
                       <button
                         type="button"
+                        class="btn btn-sm btn-outline-primary ms-1"
+                        disabled={repos.length === 0}
+                        title={repos.length === 0 ? 'no repositories exist yet' : 'Make this key the signing key of a repository'}
+                        on:click={() => startAssign(key)}
+                      >
+                        Assign to repo
+                      </button>
+                      <button
+                        type="button"
                         class="btn btn-sm btn-outline-danger ms-1"
                         aria-label="Delete key"
                         on:click={() => void deleteKey(key)}
@@ -397,7 +445,7 @@
                           <select class="form-select form-select-sm w-auto" bind:value={rotateMode}>
                             <option value="generate">Generate a new key</option>
                             <option value="import">Import a key</option>
-                            {#if poolKeys.length > 0}<option value="pool">Use a pool key</option>{/if}
+                            {#if poolKeysFor(activeRepo.repo).length > 0}<option value="pool">Use a pool key</option>{/if}
                           </select>
                           {#if rotateMode === 'generate'}
                             <input class="form-control form-control-sm w-auto" style="max-width: 14rem;" placeholder="label (optional)" bind:value={rotateLabel} />
@@ -423,7 +471,7 @@
                             />
                           {:else}
                             <select class="form-select form-select-sm w-auto" bind:value={rotatePoolKey}>
-                              {#each poolKeys as poolKey (poolKey.id)}
+                              {#each poolKeysFor(activeRepo.repo) as poolKey (poolKey.id)}
                                 <option value={poolKey.id}>{poolKey.label || poolKey.fingerprint.slice(0, 16)}</option>
                               {/each}
                             </select>
@@ -437,6 +485,37 @@
                             Rotate and re-sign
                           </button>
                           <button type="button" class="btn btn-sm btn-outline-secondary" on:click={() => (rotating = null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                {/if}
+                {#if assigning === key.id && !activeRepo}
+                  <tr>
+                    <td colspan="7" class="bg-body-tertiary">
+                      <div class="p-2">
+                        <p class="small text-warning mb-2">
+                          <i class="bi bi-exclamation-triangle me-1"></i>
+                          The repository's metadata is re-signed with this key. Clients pinned to its
+                          current key must install this one.
+                        </p>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                          <select class="form-select form-select-sm w-auto" bind:value={assignRepo}>
+                            {#each repos as repo (repo)}
+                              <option value={repo}>{repo}</option>
+                            {/each}
+                          </select>
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            disabled={!assignRepo}
+                            on:click={() => void confirmAssign(key)}
+                          >
+                            Assign and re-sign
+                          </button>
+                          <button type="button" class="btn btn-sm btn-outline-secondary" on:click={() => (assigning = null)}>
                             Cancel
                           </button>
                         </div>

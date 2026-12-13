@@ -103,6 +103,8 @@ const createRepoSchema = z.object({
     .optional(),
   /** Sign with an existing pool key instead of generating one. */
   keyId: z.string().min(1).optional(),
+  /** Months until a generated key expires; 0 = never. */
+  keyExpiresInMonths: z.number().int().min(0).max(1200).optional(),
   /** Armored private key to sign with instead of a generated one. */
   privateKey: z.string().min(1).optional(),
   /** Passphrase of privateKey, if it has one. */
@@ -216,10 +218,14 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
       }
       recordAudit(request, 'key.import', { type: 'repo', id, label: body.name }, { fingerprint });
     } else {
-      const key = generateSigningKey({
-        label: body.name,
-        expiresAt: nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS,
-      });
+      const months = body.keyExpiresInMonths;
+      const expiresAt =
+        months === undefined
+          ? nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS
+          : months === 0
+            ? null
+            : nowSeconds() + months * 30 * 86400;
+      const key = generateSigningKey({ label: body.name, expiresAt });
       assignRepoKey(id, key.id);
     }
 
