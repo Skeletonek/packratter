@@ -3,7 +3,7 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { api } from '$lib/api.js';
+  import { api, apiPage } from '$lib/api.js';
   import { showError } from '$lib/errorStore.js';
   import { showNotice } from '$lib/noticeStore.js';
   import { formatBytes, keyExpiryBadge } from '$lib/format.js';
@@ -48,7 +48,7 @@
     const query = search ? `?q=${encodeURIComponent(search)}` : '';
     const repo = await api<RepoDetail>(`/api/v1/repos/${repoName}`, undefined, 'LOAD_FAILED');
     if (!repo) return;
-    const pkgs = await api<{ data: Package[]; pagination?: { total: number } }>(
+    const pkgs = await apiPage<Package[]>(
       `/api/v1/repos/${repoName}/${activeEnv}/packages${query}`,
       undefined,
       'LOAD_FAILED',
@@ -61,7 +61,7 @@
     allUsers = repo.allUsers === true;
     activeKey = repo.activeKey ?? null;
     packages = pkgs?.data ?? [];
-    pkgCount = pkgs?.pagination?.total ?? packages.length;
+    pkgCount = pkgs?.pagination.total ?? packages.length;
     if (!envTargets.some((t) => t.suite === snippetTarget)) {
       snippetTarget = envTargets[0]?.suite ?? '';
     }

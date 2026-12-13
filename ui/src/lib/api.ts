@@ -35,13 +35,13 @@ export function handleApiError(prefix: string, json: ApiEnvelope) {
  * dialog (including the UNAUTHORIZED → login redirect) and hand back the
  * payload, or null so callers can bail early.
  */
-export async function api<T>(
+async function request(
   url: string,
-  init?: RequestInit,
-  prefix = 'REQUEST_FAILED',
-): Promise<T | null> {
+  init: RequestInit | undefined,
+  prefix: string,
+): Promise<(ApiEnvelope & { data?: unknown; pagination?: { total: number } }) | null> {
   const res = await fetch(url, init);
-  let json: ApiEnvelope;
+  let json: ApiEnvelope & { data?: unknown; pagination?: { total: number } };
   try {
     json = await res.json();
   } catch {
@@ -52,5 +52,25 @@ export async function api<T>(
     handleApiError(prefix, json);
     return null;
   }
-  return json.data as T;
+  return json;
+}
+
+export async function api<T>(
+  url: string,
+  init?: RequestInit,
+  prefix = 'REQUEST_FAILED',
+): Promise<T | null> {
+  const json = await request(url, init, prefix);
+  return (json?.data as T) ?? null;
+}
+
+/** Paginated routes keep the row count beside data in the envelope. */
+export async function apiPage<T>(
+  url: string,
+  init?: RequestInit,
+  prefix = 'REQUEST_FAILED',
+): Promise<{ data: T; pagination: { total: number } } | null> {
+  const json = await request(url, init, prefix);
+  if (!json) return null;
+  return { data: json.data as T, pagination: json.pagination ?? { total: 0 } };
 }

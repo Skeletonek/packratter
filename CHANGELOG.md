@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1 — 2026-12-13
+
+### Fixes
+
+- Fixed the packages list on the repository page showing no packages.
+- Fixed the audit trail page showing no entries.
+
 ## 0.10.0 — 2026-12-13
 
 ### Changes

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '$lib/api.js';
+  import { apiPage } from '$lib/api.js';
 
   interface AuditEntry {
     id: string;
@@ -31,13 +31,10 @@
       if (actionFilter) params.set('action', actionFilter);
       if (actorFilter) params.set('actor', actorFilter);
       if (search) params.set('q', search);
-      const data = await api<{
-        entries: AuditEntry[];
-        pagination: { total: number };
-      }>(`/api/v1/audit?${params}`, undefined, 'LOAD_FAILED');
-      if (!data) return;
-      entries = data.entries;
-      total = data.pagination.total;
+      const page = await apiPage<AuditEntry[]>(`/api/v1/audit?${params}`, undefined, 'LOAD_FAILED');
+      if (!page) return;
+      entries = page.data;
+      total = page.pagination.total;
     } finally {
       loading = false;
     }
