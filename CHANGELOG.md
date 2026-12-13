@@ -30,6 +30,7 @@
 ### Updates
 
 - Updated npm dependencies to their latest releases, including @fastify/static 11 and p-queue 10.
+- Updated Node.js in the container images to 24.24.0.
 
 ## 0.9.0 — 2026-12-12
 
