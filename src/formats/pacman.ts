@@ -163,7 +163,7 @@ export async function rebuild(env: EnvRef, log: (line: string) => void): Promise
   );
 
   const signFile = async (name: string) => {
-    await detachSign(env.repoId, fingerprint, join(dir, name), join(dir, `${name}.sig`), log);
+    await detachSign(fingerprint, join(dir, name), join(dir, `${name}.sig`), log);
   };
 
   await signFile(`${repo.name}.db`);

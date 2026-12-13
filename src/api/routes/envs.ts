@@ -6,12 +6,9 @@ import { rmSync } from 'node:fs';
 import { db } from '../../db/index.js';
 import * as schema from '../../db/schema.js';
 import { AppError } from '../../errors.js';
-import { resolveEnv, resolveRepo } from '../../lib/repos.js';
-import { listTargets } from '../../lib/targets.js';
-import { repoEnvDir } from '../../lib/paths.js';
-import { ensureRepoEnvDir } from '../../lib/paths.js';
+import { resolveEnv, resolveRepo, guardNoRunningJobs, listTargetRefs } from '../../lib/repos.js';
+import { repoEnvDir, ensureRepoEnvDir } from '../../lib/paths.js';
 import { formats, type RepoType } from '../../formats/index.js';
-import { guardNoRunningJobs } from './repos.js';
 import { requireRepoRole } from '../../auth/access.js';
 import { recordAudit } from '../../lib/audit.js';
 import { enqueueRebuild } from '../../jobs/queue.js';
@@ -186,7 +183,9 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
       .all();
 
     const suites = new Map(
-      [...listTargets(fromEnv.id), ...listTargets(toEnv.id)].map((t) => [t.id, t.suite] as const),
+      [...listTargetRefs(fromEnv.id), ...listTargetRefs(toEnv.id)].map(
+        (t) => [t.id, t.suite] as const,
+      ),
     );
     const withSuite = (pkg: (typeof fromPkgs)[number]) => ({
       ...pkg,

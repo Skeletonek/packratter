@@ -12,6 +12,11 @@ export async function generateToken(): Promise<{ token: string; prefix: string; 
   return { token, prefix, hash };
 }
 
+/** The stored lookup prefix of a plaintext token. */
+export function tokenPrefixOf(token: string): string {
+  return token.slice(TOKEN_PREFIX.length, TOKEN_PREFIX.length + PREFIX_LENGTH);
+}
+
 export function verifyToken(token: string, hash: string): Promise<boolean> {
   return argon2.verify(hash, token);
 }

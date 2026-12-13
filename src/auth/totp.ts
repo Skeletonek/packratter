@@ -76,6 +76,21 @@ export function matchTotpStep(secret: string, code: string): number | null {
   return null;
 }
 
+/**
+ * A code proves freshness once: like login, factor-management routes must
+ * reject a step that was already consumed elsewhere. Returns the fresh step
+ * (the caller records it), or null when the code is wrong or stale.
+ */
+export function verifyFreshTotp(
+  user: { totpSecret: string | null; totpLastUsedStep: number },
+  code: string,
+): number | null {
+  if (user.totpSecret === null) return null;
+  const step = matchTotpStep(user.totpSecret, code);
+  if (step === null || step <= user.totpLastUsedStep) return null;
+  return step;
+}
+
 export function verifyTotpCode(secret: string, code: string): boolean {
   return matchTotpStep(secret, code) !== null;
 }

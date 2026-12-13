@@ -6,12 +6,11 @@ import { db } from '../../db/index.js';
 import * as schema from '../../db/schema.js';
 import { AppError } from '../../errors.js';
 import { config } from '../../config.js';
-import { nowSeconds } from '../../lib/time.js';
 import {
-  DEFAULT_KEY_EXPIRY_SECONDS,
   dropPrivateKey,
   generateSigningKey,
   importSigningKey,
+  keyExpiryFromMonths,
   keyExpiryStatus,
   setKeyExpiry,
 } from '../../gpg/index.js';
@@ -213,9 +212,9 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
         fingerprint: key.fingerprint,
         source: key.source,
         algorithm: keyAlgorithm(key.publicArmored),
-        // epoch seconds, like every other API row the UI formats itself
-        createdAt: key.createdAt,
-        expiresAt: key.expiresAt,
+        // epoch milliseconds, like every other API row the UI formats itself
+        createdAt: key.createdAt * 1000,
+        expiresAt: key.expiresAt === null ? null : key.expiresAt * 1000,
         expiryStatus: keyExpiryStatus(key.expiresAt),
         publicKey: key.publicArmored,
         repos: links
@@ -246,22 +245,22 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
 
     let key: { id: string; fingerprint: string; expiresAt: number | null };
     if (body.mode === 'generate') {
-      const months = body.expiresInMonths;
-      const expiresAt =
-        months === undefined
-          ? nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS
-          : months === 0
-            ? null
-            : nowSeconds() + months * 30 * 86400;
-      const generated = generateSigningKey({ label: body.label, expiresAt });
-      key = { id: generated.id, fingerprint: generated.fingerprint, expiresAt };
+      const generated = generateSigningKey({
+        label: body.label,
+        expiresAt: keyExpiryFromMonths(body.expiresInMonths),
+      });
+      key = {
+        id: generated.id,
+        fingerprint: generated.fingerprint,
+        expiresAt: generated.expiresAt,
+      };
       recordAudit(
         request,
         'key.generate',
         { type: 'key', id: key.id, label: body.label ?? '' },
         {
           fingerprint: key.fingerprint,
-          expiresAt,
+          expiresAt: key.expiresAt,
         },
       );
     } else {
@@ -281,9 +280,10 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
           },
         );
       } catch (err) {
+        request.log.warn({ err }, 'key import failed');
         throw new AppError(
           'BAD_REQUEST',
-          err instanceof Error ? err.message : 'key import failed',
+          'key import failed — is it a valid armored private key with the right passphrase?',
           400,
         );
       }

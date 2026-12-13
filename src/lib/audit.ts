@@ -3,6 +3,7 @@ import { and, desc, like, or, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import { db } from '../db/index.js';
 import * as schema from '../db/schema.js';
+import { nowSeconds } from './time.js';
 
 export interface AuditSubject {
   type: string;
@@ -24,7 +25,7 @@ export function recordAudit(
   db.insert(schema.auditLog)
     .values({
       id: randomUUID(),
-      at: Math.floor(Date.now() / 1000),
+      at: nowSeconds(),
       actorId: actor?.id ?? null,
       actorLogin: actor?.login ?? 'anonymous',
       action,

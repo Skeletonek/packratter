@@ -9,11 +9,11 @@ import * as schema from '../../db/schema.js';
 import { AppError } from '../../errors.js';
 import { config } from '../../config.js';
 import { nowSeconds } from '../../lib/time.js';
-import { resolveEnv, resolveRepo } from '../../lib/repos.js';
+import { resolveEnv, resolveRepo, listTargetRefs } from '../../lib/repos.js';
 import { assertTypeAvailable, scanToolchain } from '../../lib/toolchain.js';
 import { formats, type RepoType } from '../../formats/index.js';
 import type { PackageMeta, TargetRef } from '../../formats/types.js';
-import { archAllowed, listTargets, parseArches, toTargetRef } from '../../lib/targets.js';
+import { archAllowed, parseArches } from '../../lib/targets.js';
 import { activeRepoKey, keyExpiryStatus } from '../../gpg/index.js';
 import { enqueueRebuild } from '../../jobs/queue.js';
 import { requireRepoRole } from '../../auth/access.js';
@@ -58,7 +58,7 @@ const promoteSchema = z.object({
  * suite, or the env's single target (the legacy layout).
  */
 function uploadTarget(envId: string, targetParam: string | undefined): TargetRef {
-  const targets = listTargets(envId).map(toTargetRef);
+  const targets = listTargetRefs(envId);
   if (targets.length === 0) {
     throw new AppError(
       'CONFLICT',
@@ -83,8 +83,37 @@ function uploadTarget(envId: string, targetParam: string | undefined): TargetRef
 
 function targetRefById(envId: string, targetId: string | null): TargetRef | null {
   if (!targetId) return null;
-  const row = listTargets(envId).find((t) => t.id === targetId);
-  return row ? toTargetRef(row) : null;
+  return listTargetRefs(envId).find((t) => t.id === targetId) ?? null;
+}
+
+/** Upload and promote insert the same pending row shape. */
+function insertPackageRow(
+  envId: string,
+  targetId: string | null,
+  p: {
+    filename: string;
+    version: string | null;
+    arch: string | null;
+    size: number | null;
+    sha256: string | null;
+    ref: string | null;
+  },
+): void {
+  db.insert(schema.packages)
+    .values({
+      id: randomUUID(),
+      envId,
+      targetId,
+      filename: p.filename,
+      version: p.version,
+      arch: p.arch,
+      size: p.size,
+      sha256: p.sha256,
+      ref: p.ref,
+      status: 'pending',
+      createdAt: nowSeconds(),
+    })
+    .run();
 }
 
 const packagesRoutes: FastifyPluginAsync = async (fastify) => {
@@ -143,12 +172,10 @@ const packagesRoutes: FastifyPluginAsync = async (fastify) => {
       try {
         meta = format.ingest(envRow, tmpPath, body, target);
       } catch (err) {
-        try {
-          unlinkSync(tmpPath);
-        } catch {}
-        throw new AppError('INGEST_ERROR', String(err), 400);
+        unlinkSync(tmpPath);
+        request.log.warn({ err }, 'package ingest failed');
+        throw new AppError('INGEST_ERROR', 'the package could not be stored', 400);
       }
-
       const allowlist = target ? target.arches : parseArches(envRow.archs);
       if (!archAllowed(allowlist, meta.arch)) {
         // Undo the ingest so a rejected arch leaves no stray file.
@@ -166,21 +193,7 @@ const packagesRoutes: FastifyPluginAsync = async (fastify) => {
         );
       }
 
-      db.insert(schema.packages)
-        .values({
-          id: randomUUID(),
-          envId: envRow.id,
-          targetId: target?.id ?? null,
-          filename: meta.filename,
-          version: meta.version,
-          arch: meta.arch,
-          size: meta.size,
-          sha256: meta.sha256,
-          ref: meta.ref,
-          status: 'pending',
-          createdAt: nowSeconds(),
-        })
-        .run();
+      insertPackageRow(envRow.id, target?.id ?? null, meta);
 
       const jobId = await enqueueRebuild(repoRow.id, envRow.id);
 
@@ -230,8 +243,8 @@ const packagesRoutes: FastifyPluginAsync = async (fastify) => {
     const toEnv = { ...resolveEnv(repoRow.id, body.to), branchMode: repoRow.branchMode };
 
     const usesTargets = type === 'deb' || type === 'rpm';
-    const srcTargets = usesTargets ? listTargets(fromEnv.id).map(toTargetRef) : [];
-    const dstTargets = usesTargets ? listTargets(toEnv.id).map(toTargetRef) : [];
+    const srcTargets = usesTargets ? listTargetRefs(fromEnv.id) : [];
+    const dstTargets = usesTargets ? listTargetRefs(toEnv.id) : [];
     const chosenTarget = body.toTarget
       ? dstTargets.find((t) => t.suite === body.toTarget)
       : undefined;
@@ -288,21 +301,7 @@ const packagesRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       format.promote(fromEnv, toEnv, pkg, srcTarget, dstTarget);
-      db.insert(schema.packages)
-        .values({
-          id: randomUUID(),
-          envId: toEnv.id,
-          targetId: dstTarget?.id ?? null,
-          filename: pkg.filename,
-          version: pkg.version,
-          arch: pkg.arch,
-          size: pkg.size,
-          sha256: pkg.sha256,
-          ref: pkg.ref,
-          status: 'pending',
-          createdAt: nowSeconds(),
-        })
-        .run();
+      insertPackageRow(toEnv.id, dstTarget?.id ?? null, pkg);
       promoted += 1;
     }
 

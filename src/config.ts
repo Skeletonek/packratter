@@ -32,13 +32,13 @@ const configSchema = z
     /** Audit entries older than this are deleted; 0 keeps them forever */
     AUDIT_RETENTION_DAYS: z.coerce.number().int().min(0).default(365),
     /** Turn an ecosystem off entirely, regardless of installed tools ('1' enables) */
-    DISABLE_PACMAN: disabledFlag('DISABLE_PACMAN'),
-    DISABLE_DEB: disabledFlag('DISABLE_DEB'),
-    DISABLE_RPM: disabledFlag('DISABLE_RPM'),
-    DISABLE_FLATPAK: disabledFlag('DISABLE_FLATPAK'),
+    DISABLE_PACMAN: disabledFlag(),
+    DISABLE_DEB: disabledFlag(),
+    DISABLE_RPM: disabledFlag(),
+    DISABLE_FLATPAK: disabledFlag(),
     /** Set '1' when behind a TLS-terminating reverse proxy so rate limiting
      *  (and request IPs) use the real client address instead of the proxy's. */
-    TRUST_PROXY: disabledFlag('TRUST_PROXY'),
+    TRUST_PROXY: disabledFlag(),
     /** OIDC sign-in; all three must be set to enable it */
     SSO_ISSUER: z.preprocess(emptyToUndefined, z.string().url().optional()),
     SSO_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
@@ -49,11 +49,11 @@ const configSchema = z
     SSO_ADMIN_CLAIM: z.preprocess(emptyToUndefined, z.string().optional()),
     SSO_ADMIN_VALUE: z.preprocess(emptyToUndefined, z.string().optional()),
     /** Set '0' to deny SSO sign-in for identities without an existing account */
-    SSO_AUTO_CREATE: enabledFlag('SSO_AUTO_CREATE'),
+    SSO_AUTO_CREATE: enabledFlag(),
     /** Set '1' to only link SSO identities to existing accounts when the IdP
      *  asserts email_verified. Off by default: common IdPs (e.g. Authentik) do
      *  not set the claim and would silently stop linking. */
-    SSO_REQUIRE_VERIFIED_EMAIL: disabledFlag('SSO_REQUIRE_VERIFIED_EMAIL'),
+    SSO_REQUIRE_VERIFIED_EMAIL: disabledFlag(),
   })
   .refine(
     (cfg) =>
@@ -66,12 +66,12 @@ const configSchema = z
   });
 
 /** Strict on/off: only '1'/'true' count, so a stray "false" never enables. */
-function disabledFlag(_name: string) {
+function disabledFlag() {
   return z.preprocess((value) => value === '1' || value === 'true', z.boolean().default(false));
 }
 
 /** Opt-out: only '0'/'false' disable; unset keeps the feature on. */
-function enabledFlag(_name: string) {
+function enabledFlag() {
   return z.preprocess((value) => value !== '0' && value !== 'false', z.boolean().default(true));
 }
 

@@ -199,18 +199,19 @@ describe('SSO sign-in flow', () => {
     const res = await callbackWith(start, 'code=test-code&state=someone-elses-state');
 
     expect(res.statusCode).toBe(302);
-    expect(res.headers.location).toBe('/login?sso=failed');
+    expect(res.headers.location).toBe('/app/login?sso=failed');
     expect(res.cookies.find((c) => c.name === 'pks_session')).toBeUndefined();
   });
 
-  it('refuses local password sign-in for SSO-only accounts', async () => {
+  it('refuses local password sign-in for SSO-only accounts without leaking why', async () => {
     const res = await server.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
       payload: { login: 'jit.one', password: 'whatever' },
     });
     expect(res.statusCode).toBe(401);
-    expect(res.json().error.message).toContain('no local password');
+    // same generic message as a wrong password: no account-existence oracle
+    expect(res.json().error.message).toBe('Wrong login or password');
   });
 });
 

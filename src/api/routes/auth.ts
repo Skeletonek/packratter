@@ -10,7 +10,7 @@ import { AppError } from '../../errors.js';
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { generateToken } from '../../auth/tokens.js';
 import { consumeRecoveryCode, issueRecoveryCodes, parseStoredHashes } from '../../auth/recovery.js';
-import { generateTotpSecret, matchTotpStep, otpauthUri, verifyTotpCode } from '../../auth/totp.js';
+import { generateTotpSecret, otpauthUri, verifyFreshTotp } from '../../auth/totp.js';
 import {
   createPendingLogin,
   consumePendingLogin,
@@ -34,10 +34,11 @@ import {
   deleteSessionById,
   hashCookieValue,
   listSessions,
-  purgeExpiredSessions,
+  setSessionCookie,
 } from '../../auth/sessions.js';
 import { recordAudit } from '../../lib/audit.js';
 import { nowSeconds } from '../../lib/time.js';
+import { adminCount, getUserById } from '../../lib/users.js';
 
 const loginSchema = z.object({
   login: z.string().min(1),
@@ -91,10 +92,6 @@ export function requireAdmin(request: FastifyRequest): void {
   }
 }
 
-function adminCount(): number {
-  return db.select().from(schema.users).where(eq(schema.users.role, 'admin')).all().length;
-}
-
 function generatedPassword(): string {
   return randomBytes(16).toString('base64url');
 }
@@ -115,21 +112,17 @@ function publicUser(row: typeof schema.users.$inferSelect) {
 const authRoutes: FastifyPluginAsync = async (fastify) => {
   const secureCookies = config.NODE_ENV === 'production';
 
+  // Verifying against this never-matching hash makes a wrong-login response
+  // take the same argon2 time as a wrong-password one, hiding whether the
+  // login exists. The same generic error covers all failure cases.
+  const DUMMY_HASH =
+    '$argon2id$v=19$m=65536,t=3,p=4$3M1HpwnM/F9wS0JKUCDZdg$uSX745LvcGlJ9im2bXVLDTnqsUAljdrwFjMPV6AkAeQ';
+
   fastify.post('/auth/login', async (request, reply) => {
     const body = loginSchema.parse(request.body);
-    const rows = db.select().from(schema.users).where(eq(schema.users.login, body.login)).all();
-    const user = rows[0];
-    if (!user) {
-      throw new AppError('UNAUTHORIZED', 'Wrong login or password', 401);
-    }
-    if (user.passHash === null) {
-      throw new AppError(
-        'UNAUTHORIZED',
-        'This account has no local password; use SSO sign-in',
-        401,
-      );
-    }
-    if (!(await verifyPassword(user.passHash, body.password))) {
+    const user = db.select().from(schema.users).where(eq(schema.users.login, body.login)).all()[0];
+    const hash = user?.passHash ?? DUMMY_HASH;
+    if (!(await verifyPassword(hash, body.password)) || user?.passHash == null) {
       throw new AppError('UNAUTHORIZED', 'Wrong login or password', 401);
     }
 
@@ -153,14 +146,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       };
     }
 
-    const session = createSession(user.id, body.remember === true, request.headers['user-agent']);
-    reply.setCookie(SESSION_COOKIE, session.cookieValue, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: secureCookies,
-      ...(session.maxAge === undefined ? {} : { maxAge: session.maxAge }),
-    });
+    completeLogin(request, reply, user.id, body.remember === true);
     return { success: true, data: { login: user.login, role: user.role, email: user.email } };
   });
 
@@ -177,13 +163,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     remember: boolean,
   ) {
     const session = createSession(userId, remember, request.headers['user-agent']);
-    reply.setCookie(SESSION_COOKIE, session.cookieValue, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: secureCookies,
-      ...(session.maxAge === undefined ? {} : { maxAge: session.maxAge }),
-    });
+    setSessionCookie(reply, session, secureCookies);
   }
 
   async function loadPendingUser(pendingToken: string) {
@@ -191,8 +171,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     if (!pending) {
       throw new AppError('UNAUTHORIZED', 'Login expired, start again', 401);
     }
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, pending.userId)).all();
-    const user = rows[0];
+    const user = getUserById(pending.userId);
     if (!user) {
       throw new AppError('UNAUTHORIZED', 'Login expired, start again', 401);
     }
@@ -206,20 +185,16 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       throw new AppError('UNAUTHORIZED', 'Second factor required', 401);
     }
 
-    const matchedStep =
-      user.totpEnabled && user.totpSecret !== null
-        ? matchTotpStep(user.totpSecret, body.code)
-        : null;
     // A code proves freshness once: reject replays of a step already spent.
-    const validTotp = matchedStep !== null && matchedStep > user.totpLastUsedStep;
-    if (validTotp) {
+    const totpStep = user.totpEnabled ? verifyFreshTotp(user, body.code) : null;
+    if (totpStep !== null) {
       db.update(schema.users)
-        .set({ totpLastUsedStep: matchedStep })
+        .set({ totpLastUsedStep: totpStep })
         .where(eq(schema.users.id, user.id))
         .run();
     }
     let validRecovery = false;
-    if (!validTotp) {
+    if (totpStep === null) {
       const { remaining, matched } = consumeRecoveryCode(user.totpRecoveryCodes, body.code);
       if (matched) {
         validRecovery = true;
@@ -229,7 +204,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           .run();
       }
     }
-    if (!validTotp && !validRecovery) {
+    if (totpStep === null && !validRecovery) {
       // Wrong guesses burn the pending token after a few tries.
       recordFailure(body.pendingToken);
       throw new AppError('UNAUTHORIZED', 'Wrong authentication code', 401);
@@ -251,10 +226,16 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   }
   const challenges = new Map<string, BoundChallenge>();
 
-  function takeChallenge(challenge: string): BoundChallenge | null {
-    for (const [key, entry] of challenges) {
-      if (entry.expiresAt <= Date.now()) challenges.delete(key);
+  function rememberChallenge(challenge: string, entry: BoundChallenge): void {
+    // Expired entries leave via takeChallenge only when a ceremony completes;
+    // purge here too so abandoned starts cannot grow the map forever.
+    for (const [key, e] of challenges) {
+      if (e.expiresAt <= Date.now()) challenges.delete(key);
     }
+    challenges.set(challenge, entry);
+  }
+
+  function takeChallenge(challenge: string): BoundChallenge | null {
     const entry = challenges.get(challenge);
     if (!entry) return null;
     challenges.delete(challenge);
@@ -276,7 +257,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       rows.map((row) => row.id),
       ceremonyOrigin(request),
     );
-    challenges.set(options.challenge, {
+    rememberChallenge(options.challenge, {
       kind: 'login',
       userId: user.id,
       pendingToken: body.pendingToken,
@@ -379,8 +360,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   });
 
   fastify.get('/me', async (request) => {
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, request.user!.id)).all();
-    return { success: true, data: publicUser(rows[0]) };
+    return { success: true, data: publicUser(getUserById(request.user!.id)!) };
   });
 
   fastify.patch('/me', async (request) => {
@@ -405,14 +385,12 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     if (Object.keys(patch).length > 0) {
       db.update(schema.users).set(patch).where(eq(schema.users.id, me.id)).run();
     }
-    const updated = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all()[0];
-    return { success: true, data: publicUser(updated) };
+    return { success: true, data: publicUser(getUserById(me.id)!) };
   });
 
   fastify.post('/me/password', async (request) => {
     const body = changePasswordSchema.parse(request.body);
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, request.user!.id)).all();
-    const user = rows[0];
+    const user = getUserById(request.user!.id);
     if (!user || user.passHash === null) {
       // SSO-only accounts have nothing to verify a current password against;
       // an admin can grant one via the user management page.
@@ -488,8 +466,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/me/2fa/totp/setup', async (request) => {
     const body = z.object({ password: z.string().min(1).optional() }).parse(request.body ?? {});
     const me = request.user!;
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all();
-    const user = rows[0];
+    const user = getUserById(me.id)!;
     if (user.totpEnabled) {
       throw new AppError('CONFLICT', 'TOTP is already enabled', 409);
     }
@@ -505,12 +482,11 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/me/2fa/totp/confirm', async (request) => {
     const body = totpConfirmSchema.parse(request.body);
     const me = request.user!;
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all();
-    const user = rows[0];
+    const user = getUserById(me.id)!;
     if (user.totpSecret === null) {
       throw new AppError('BAD_REQUEST', 'start TOTP setup first', 400);
     }
-    const step = user.totpSecret === null ? null : matchTotpStep(user.totpSecret, body.code);
+    const step = verifyFreshTotp(user, body.code);
     if (step === null) {
       throw new AppError('INVALID_CREDENTIAL', 'Wrong authentication code', 401);
     }
@@ -527,8 +503,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.post('/me/2fa/totp/activate', async (request) => {
     const me = request.user!;
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all();
-    const user = rows[0];
+    const user = getUserById(me.id)!;
     if (user.totpEnabled) {
       throw new AppError('CONFLICT', 'TOTP is already enabled', 409);
     }
@@ -559,17 +534,16 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/me/2fa/totp/disable', async (request) => {
     const body = totpDisableSchema.parse(request.body ?? {});
     const me = request.user!;
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all();
-    const user = rows[0];
+    const user = getUserById(me.id)!;
     if (!user.totpEnabled) {
       throw new AppError('BAD_REQUEST', 'TOTP is not enabled', 400);
     }
     // Disabling a factor needs proof of the account: the factor itself or the
     // password (for a user who lost the authenticator but still has access).
-    const byCode =
-      user.totpSecret !== null && body.code !== undefined
-        ? verifyTotpCode(user.totpSecret, body.code)
-        : false;
+    // A code consumed at login does not count — verifyFreshTotp rejects it.
+    const codeStep =
+      body.code !== undefined && user.totpSecret !== null ? verifyFreshTotp(user, body.code) : null;
+    const byCode = codeStep !== null;
     const byRecovery =
       !byCode && body.code !== undefined
         ? consumeRecoveryCode(user.totpRecoveryCodes, body.code).matched
@@ -582,6 +556,12 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       (await verifyPassword(user.passHash, body.password));
     if (!byCode && !byRecovery && !byPassword) {
       throw new AppError('INVALID_CREDENTIAL', 'Wrong authentication code or password', 401);
+    }
+    if (byCode) {
+      db.update(schema.users)
+        .set({ totpLastUsedStep: codeStep })
+        .where(eq(schema.users.id, user.id))
+        .run();
     }
     db.update(schema.users)
       .set({ totpSecret: null, totpEnabled: false, totpRecoveryCodes: null })
@@ -603,12 +583,12 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       .extend({ password: z.string().min(1).optional() })
       .parse(request.body);
     const me = request.user!;
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all();
-    const user = rows[0];
+    const user = getUserById(me.id)!;
     if (!user.totpEnabled) {
       throw new AppError('BAD_REQUEST', 'TOTP is not enabled', 400);
     }
-    const byCode = user.totpSecret !== null && verifyTotpCode(user.totpSecret, body.code);
+    const codeStep = user.totpSecret !== null ? verifyFreshTotp(user, body.code) : null;
+    const byCode = codeStep !== null;
     const byPassword =
       !byCode &&
       body.password !== undefined &&
@@ -616,6 +596,12 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       (await verifyPassword(user.passHash, body.password));
     if (!byCode && !byPassword) {
       throw new AppError('INVALID_CREDENTIAL', 'Wrong authentication code or password', 401);
+    }
+    if (byCode) {
+      db.update(schema.users)
+        .set({ totpLastUsedStep: codeStep })
+        .where(eq(schema.users.id, user.id))
+        .run();
     }
     const { codes, stored } = issueRecoveryCodes();
     db.update(schema.users)
@@ -630,7 +616,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/me/2fa/webauthn/register/start', async (request) => {
     const user = request.user!;
     const options = await registrationOptions(user.id, user.login, ceremonyOrigin(request));
-    challenges.set(options.challenge, {
+    rememberChallenge(options.challenge, {
       kind: 'register',
       userId: user.id,
       pendingToken: '',
@@ -648,8 +634,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/me/2fa/webauthn/register/finish', async (request, reply) => {
     const body = registerFinishSchema.parse(request.body);
     const me = request.user!;
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all();
-    const user = rows[0];
+    const user = getUserById(me.id)!;
     await assertFreshPassword(user, body.password);
     const registration = body.response as Parameters<typeof verifyRegistration>[0];
     const challenge = clientChallenge(registration);
@@ -693,8 +678,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     const { id } = request.params as { id: string };
     const body = z.object({ password: z.string().min(1).optional() }).parse(request.body ?? {});
     const me = request.user!;
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, me.id)).all();
-    const user = rows[0];
+    const user = getUserById(me.id)!;
     await assertFreshPassword(user, body.password);
     const row = credentialRow(user.id, id);
     if (!row) {
@@ -820,8 +804,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     requireAdmin(request);
     const { id } = request.params as { id: string };
     const body = updateUserSchema.parse(request.body);
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, id)).all();
-    const target = rows[0];
+    const target = getUserById(id);
     if (!target) {
       throw new AppError('NOT_FOUND', 'user not found', 404);
     }
@@ -863,8 +846,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/users/:id/password', async (request) => {
     requireAdmin(request);
     const { id } = request.params as { id: string };
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, id)).all();
-    const target = rows[0];
+    const target = getUserById(id);
     if (!target) {
       throw new AppError('NOT_FOUND', 'user not found', 404);
     }
@@ -898,8 +880,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     if (request.user!.id === id) {
       throw new AppError('CONFLICT', 'cannot delete yourself', 409);
     }
-    const rows = db.select().from(schema.users).where(eq(schema.users.id, id)).all();
-    const target = rows[0];
+    const target = getUserById(id);
     if (!target) {
       throw new AppError('NOT_FOUND', 'user not found', 404);
     }
@@ -907,7 +888,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       throw new AppError('CONFLICT', 'cannot delete the last admin', 409);
     }
 
-    purgeExpiredSessions();
     db.delete(schema.users).where(eq(schema.users.id, id)).run();
     recordAudit(request, 'user.delete', { type: 'user', id, label: target.login });
     return { success: true };

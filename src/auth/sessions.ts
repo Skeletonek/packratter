@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { FastifyReply } from 'fastify';
 import { and, eq, lt } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import * as schema from '../db/schema.js';
@@ -22,6 +23,21 @@ export interface CreatedSession {
   cookieValue: string;
   /** Cookie Max-Age in seconds; undefined = browser-session cookie */
   maxAge: number | undefined;
+}
+
+/** Every sign-in path (login, 2FA finish, SSO) sets the session cookie this way. */
+export function setSessionCookie(
+  reply: FastifyReply,
+  session: CreatedSession,
+  secure: boolean,
+): void {
+  reply.setCookie(SESSION_COOKIE, session.cookieValue, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+    ...(session.maxAge === undefined ? {} : { maxAge: session.maxAge }),
+  });
 }
 
 export function createSession(

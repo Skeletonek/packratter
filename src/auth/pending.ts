@@ -30,14 +30,6 @@ export function createPendingLogin(userId: string, methods: string[]): string {
   return token;
 }
 
-export function takePendingLogin(token: string): PendingLogin | null {
-  purgeExpiredPending();
-  const entry = pendingLogins.get(token);
-  if (!entry) return null;
-  pendingLogins.delete(token);
-  return entry;
-}
-
 /** Peek without consuming — the user may try several factors for one login. */
 export function peekPendingLogin(token: string): PendingLogin | null {
   purgeExpiredPending();

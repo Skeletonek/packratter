@@ -11,13 +11,13 @@ import { nowSeconds } from '../../lib/time.js';
 import { resolveEnv, resolveRepo } from '../../lib/repos.js';
 import { assertTypeAvailable, scanToolchain } from '../../lib/toolchain.js';
 import { ensureRepoEnvDir } from '../../lib/paths.js';
-import { createDefaultTarget, createTarget, listTargets, toTargetRef } from '../../lib/targets.js';
+import { createDefaultTarget, createTarget } from '../../lib/targets.js';
 import {
   assignRepoKey,
-  DEFAULT_KEY_EXPIRY_SECONDS,
   dropPrivateKey,
   importRepoKey,
   generateSigningKey,
+  keyExpiryFromMonths,
   keyExpiryStatus,
   activeRepoKey,
   repoFingerprint,
@@ -28,26 +28,9 @@ import { enqueueRebuild } from '../../jobs/queue.js';
 import { sortPackages } from '../../lib/packageSort.js';
 import { config } from '../../config.js';
 import { recordAudit } from '../../lib/audit.js';
+import { guardNoRunningJobs, listTargetRefs } from '../../lib/repos.js';
 import { requireAdmin } from './auth.js';
 import { repoRole, requireRepoRole, visibleRepoIds } from '../../auth/access.js';
-
-/** Refuse destructive verbs while queued/running jobs may still write files. */
-export function guardNoRunningJobs(repoId: string, subject: string): void {
-  const busy = db
-    .select()
-    .from(schema.jobs)
-    .where(
-      and(eq(schema.jobs.repoId, repoId), sql`${schema.jobs.status} in ('pending', 'running')`),
-    )
-    .all();
-  if (busy.length > 0) {
-    throw new AppError(
-      'REPO_BUSY',
-      `cannot delete the ${subject} while its rebuild jobs are pending or running`,
-      409,
-    );
-  }
-}
 
 const createRepoSchema = z.object({
   name: z
@@ -145,6 +128,13 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
     if (body.targets?.length && body.type !== 'deb' && body.type !== 'rpm') {
       throw new AppError('BAD_REQUEST', 'targets only apply to deb and rpm repositories', 400);
     }
+    if (body.envArchs !== undefined && body.type !== 'pacman' && body.type !== 'flatpak') {
+      throw new AppError(
+        'BAD_REQUEST',
+        'env archs only apply to pacman and flatpak repositories',
+        400,
+      );
+    }
 
     const envName = body.env ?? 'stable';
     db.insert(schema.repos)
@@ -152,22 +142,17 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
       .run();
     db.insert(schema.envs).values({ id: envId, repoId: id, name: envName }).run();
     if (body.envArchs !== undefined) {
-      if (body.type !== 'pacman' && body.type !== 'flatpak') {
-        db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
-        throw new AppError(
-          'BAD_REQUEST',
-          'env archs only apply to pacman and flatpak repositories',
-          400,
-        );
-      }
       db.update(schema.envs)
         .set({ archs: body.envArchs === null ? null : [...new Set(body.envArchs)].join(',') })
         .where(eq(schema.envs.id, envId))
         .run();
     }
     ensureRepoEnvDir(id, envId);
-    if (body.type === 'deb' || body.type === 'rpm') {
-      try {
+
+    // The repo is useless without valid targets and a usable key: any failure
+    // here rolls back the fresh rows and the just-created directory.
+    try {
+      if (body.type === 'deb' || body.type === 'rpm') {
         if (body.targets?.length) {
           for (const target of body.targets) {
             createTarget(body.type, envId, target);
@@ -176,57 +161,49 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
           // Preserve the pre-target behavior for plain API calls.
           createDefaultTarget(body.type, envId, envName);
         }
-      } catch (err) {
-        // Invalid targets must not leave a half-created repo behind.
-        db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
-        throw err;
       }
-    }
-    if (body.keyId !== undefined && body.privateKey !== undefined) {
-      db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
-      throw new AppError('BAD_REQUEST', 'pass either keyId or privateKey, not both', 400);
-    }
-    if (body.keyId !== undefined) {
-      const key = db
-        .select()
-        .from(schema.gpgKeys)
-        .where(eq(schema.gpgKeys.id, body.keyId))
-        .all()[0];
-      if (!key) {
-        db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
-        throw new AppError('NOT_FOUND', 'key not found', 404);
-      }
-      assignRepoKey(id, key.id);
-      recordAudit(
-        request,
-        'key.assign',
-        { type: 'repo', id, label: body.name },
-        { fingerprint: key.fingerprint },
-      );
-    } else if (body.privateKey !== undefined) {
-      let fingerprint: string;
-      try {
-        fingerprint = importRepoKey(id, body.privateKey, body.passphrase, body.name).fingerprint;
-      } catch (err) {
-        // The repo is useless without its key: roll back the fresh rows.
-        db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
-        throw new AppError(
-          'BAD_REQUEST',
-          err instanceof Error ? err.message : 'key import failed',
-          400,
+
+      if (body.keyId !== undefined) {
+        const key = db
+          .select()
+          .from(schema.gpgKeys)
+          .where(eq(schema.gpgKeys.id, body.keyId))
+          .all()[0];
+        if (!key) {
+          throw new AppError('NOT_FOUND', 'key not found', 404);
+        }
+        assignRepoKey(id, key.id);
+        recordAudit(
+          request,
+          'key.assign',
+          { type: 'repo', id, label: body.name },
+          { fingerprint: key.fingerprint },
         );
+      } else if (body.privateKey !== undefined) {
+        const fingerprint = importRepoKey(
+          id,
+          body.privateKey,
+          body.passphrase,
+          body.name,
+        ).fingerprint;
+        recordAudit(request, 'key.import', { type: 'repo', id, label: body.name }, { fingerprint });
+      } else {
+        const key = generateSigningKey({
+          label: body.name,
+          expiresAt: keyExpiryFromMonths(body.keyExpiresInMonths),
+        });
+        assignRepoKey(id, key.id);
       }
-      recordAudit(request, 'key.import', { type: 'repo', id, label: body.name }, { fingerprint });
-    } else {
-      const months = body.keyExpiresInMonths;
-      const expiresAt =
-        months === undefined
-          ? nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS
-          : months === 0
-            ? null
-            : nowSeconds() + months * 30 * 86400;
-      const key = generateSigningKey({ label: body.name, expiresAt });
-      assignRepoKey(id, key.id);
+    } catch (err) {
+      request.log.warn({ err }, 'repository setup failed, rolling back');
+      db.delete(schema.repos).where(eq(schema.repos.id, id)).run();
+      rmSync(join(config.DATA_DIR, 'repos', id), { recursive: true, force: true });
+      if (err instanceof AppError) throw err;
+      throw new AppError(
+        'BAD_REQUEST',
+        'repository setup failed — check the targets and the signing key',
+        400,
+      );
     }
 
     reply.status(201);
@@ -341,6 +318,7 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
 
     let fingerprint: string;
     let method: 'pool' | 'generate' | 'import';
+    let expiresAt: number | null = null;
     if ('keyId' in body) {
       const key = db
         .select()
@@ -360,16 +338,13 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
         },
       );
     } else if ('generate' in body) {
-      const months = body.generate.expiresInMonths;
-      const expiresAt =
-        months === undefined
-          ? nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS
-          : months === 0
-            ? null
-            : nowSeconds() + months * 30 * 86400;
-      const key = generateSigningKey({ label: body.generate.label, expiresAt });
+      const key = generateSigningKey({
+        label: body.generate.label,
+        expiresAt: keyExpiryFromMonths(body.generate.expiresInMonths),
+      });
       assignRepoKey(repoRow.id, key.id);
       fingerprint = key.fingerprint;
+      expiresAt = key.expiresAt;
       method = 'generate';
       recordAudit(
         request,
@@ -389,9 +364,10 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
           body.label ?? repoRow.name,
         ).fingerprint;
       } catch (err) {
+        request.log.warn({ err }, 'key import failed');
         throw new AppError(
           'BAD_REQUEST',
-          err instanceof Error ? err.message : 'key import failed',
+          'key import failed — is it a valid armored private key with the right passphrase?',
           400,
         );
       }
@@ -435,14 +411,14 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
         createdAt: row.createdAt * 1000,
         envs: envs.map((env) => ({
           ...env,
-          targets: listTargets(env.id).map(toTargetRef),
+          targets: listTargetRefs(env.id),
         })),
         // expiry status lets the UI warn before signing breaks
         activeKey: key
           ? {
               fingerprint: key.fingerprint,
               label: key.label,
-              expiresAt: key.expiresAt,
+              expiresAt: key.expiresAt === null ? null : key.expiresAt * 1000,
               status: keyExpiryStatus(key.expiresAt),
             }
           : null,
@@ -507,7 +483,7 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
     const total = all.length;
     const sorted = sortPackages(all, repoRow.type as RepoType);
     const data = sorted.slice((pageNum - 1) * pageSize, pageNum * pageSize);
-    const suites = new Map(listTargets(envRow.id).map((t) => [t.id, t.suite] as const));
+    const suites = new Map(listTargetRefs(envRow.id).map((t) => [t.id, t.suite] as const));
 
     return {
       success: true,
@@ -530,7 +506,7 @@ const reposRoutes: FastifyPluginAsync = async (fastify) => {
     // deb/rpm: the snippet pins one distribution target.
     let target: TargetRef | null = null;
     if (type === 'deb' || type === 'rpm') {
-      const targets = listTargets(envRow.id).map(toTargetRef);
+      const targets = listTargetRefs(envRow.id);
       if (targets.length === 0) {
         throw new AppError(
           'NOT_FOUND',

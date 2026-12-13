@@ -20,6 +20,11 @@ function queueFor(repoId: string, envId: string): PQueue {
 }
 
 export async function enqueueRebuild(repoId: string, envId: string): Promise<string> {
+  const env = db.select().from(schema.envs).where(eq(schema.envs.id, envId)).all()[0];
+  if (!env) {
+    throw new AppError('NOT_FOUND', 'environment not found', 404);
+  }
+
   const jobId = randomUUID();
   db.insert(schema.jobs)
     .values({
@@ -32,11 +37,6 @@ export async function enqueueRebuild(repoId: string, envId: string): Promise<str
       createdAt: nowSeconds(),
     })
     .run();
-
-  const env = db.select().from(schema.envs).where(eq(schema.envs.id, envId)).all()[0];
-  if (!env) {
-    throw new Error('env not found');
-  }
 
   const logText: { value: string } = { value: '' };
   const log = (line: string) => {

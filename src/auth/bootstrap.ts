@@ -5,21 +5,19 @@ import * as schema from '../db/schema.js';
 import { config } from '../config.js';
 import { hashPassword } from './password.js';
 import { purgeExpiredSessions } from './sessions.js';
-
-function nowSeconds(): number {
-  return Math.floor(Date.now() / 1000);
-}
+import { nowSeconds } from '../lib/time.js';
 
 export async function bootstrapAdmin(): Promise<void> {
   purgeExpiredSessions();
 
-  const admins = db
+  // Rows matching the bootstrap login — any role, not necessarily admins.
+  const existing = db
     .select()
     .from(schema.users)
     .where(eq(schema.users.login, config.ADMIN_USER))
     .all();
 
-  if (admins.length > 0) {
+  if (existing.length > 0) {
     return;
   }
 

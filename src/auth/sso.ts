@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import * as schema from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { nowSeconds } from '../lib/time.js';
+import { adminCount } from '../lib/users.js';
 
 export const SSO_STATE_COOKIE = 'pks_sso';
 export const STATE_TTL_SECONDS = 600;
@@ -225,10 +226,6 @@ function uniqueLogin(base: string): string {
     const suffix = `-${n}`;
     candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
   }
-}
-
-function adminCount(): number {
-  return db.select().from(schema.users).where(eq(schema.users.role, 'admin')).all().length;
 }
 
 /**

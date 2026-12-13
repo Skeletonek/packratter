@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { config } from '../../config.js';
 import { AppError } from '../../errors.js';
-import { SESSION_COOKIE, createSession } from '../../auth/sessions.js';
+import { createSession, setSessionCookie } from '../../auth/sessions.js';
 import {
   SSO_STATE_COOKIE,
   STATE_TTL_SECONDS,
@@ -51,7 +51,7 @@ const ssoRoutes: FastifyPluginAsync = async (fastify) => {
     const pending = decodePending((request.cookies as Record<string, string>)[SSO_STATE_COOKIE]);
     reply.clearCookie(SSO_STATE_COOKIE, { path: SSO_PATH });
 
-    const fail = (reason: string) => reply.redirect(`/login?sso=${reason}`, 302);
+    const fail = (reason: string) => reply.redirect(`/app/login?sso=${reason}`, 302);
     if (!ssoEnabled()) return fail('failed');
     if (!code || !state || !pending || pending.state !== state) return fail('failed');
 
@@ -59,13 +59,7 @@ const ssoRoutes: FastifyPluginAsync = async (fastify) => {
       const info = await exchangeCode(code, pending.verifier, callbackUrl(request));
       const { user } = resolveSsoUser(info, policyFromConfig());
       const session = createSession(user.id, false);
-      reply.setCookie(SESSION_COOKIE, session.cookieValue, {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: config.NODE_ENV === 'production',
-        ...(session.maxAge === undefined ? {} : { maxAge: session.maxAge }),
-      });
+      setSessionCookie(reply, session, config.NODE_ENV === 'production');
       return reply.redirect('/', 302);
     } catch (err) {
       if (err instanceof AppError && err.code === 'SSO_DENIED') return fail('denied');

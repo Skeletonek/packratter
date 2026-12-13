@@ -40,16 +40,27 @@ const jobsRoutes: FastifyPluginAsync = async (fastify) => {
       conditions.push(inArray(schema.jobs.repoId, allowed));
     }
 
-    const all = db
+    const where = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const data = db
       .select()
       .from(schema.jobs)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(where)
       .orderBy(desc(schema.jobs.createdAt), desc(sql`rowid`))
+      .limit(pageSize)
+      .offset((pageNum - 1) * pageSize)
       .all();
-    const total = all.length;
-    const data = all.slice((pageNum - 1) * pageSize, pageNum * pageSize);
+    const total = db
+      .select({ count: sql<number>`count(*)` })
+      .from(schema.jobs)
+      .where(where)
+      .all()[0].count;
 
-    return { success: true, data, pagination: { page: pageNum, pageSize, total } };
+    return {
+      success: true,
+      data: data.map((job) => ({ ...job, createdAt: job.createdAt * 1000 })),
+      pagination: { page: pageNum, pageSize, total },
+    };
   });
 
   fastify.get('/:id', async (request) => {
@@ -60,7 +71,7 @@ const jobsRoutes: FastifyPluginAsync = async (fastify) => {
     if (request.user!.role !== 'admin' && (!row.repoId || !repoRole(request.user!, row.repoId))) {
       throw new AppError('NOT_FOUND', 'job not found', 404);
     }
-    return { success: true, data: row };
+    return { success: true, data: { ...row, createdAt: row.createdAt * 1000 } };
   });
 
   fastify.post('/:id/retry', async (request, reply) => {

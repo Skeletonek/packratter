@@ -1,10 +1,10 @@
 import { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import * as schema from '../../db/schema.js';
 import { AppError } from '../../errors.js';
-import { resolveEnv, resolveRepo } from '../../lib/repos.js';
+import { resolveEnv, resolveRepo, guardNoRunningJobs } from '../../lib/repos.js';
 import {
   createTarget,
   formatArchesInput,
@@ -12,7 +12,6 @@ import {
   resolveSuite,
   targetById,
 } from '../../lib/targets.js';
-import { guardNoRunningJobs } from './repos.js';
 import { requireRepoRole } from '../../auth/access.js';
 import { recordAudit } from '../../lib/audit.js';
 import { enqueueRebuild } from '../../jobs/queue.js';
@@ -146,19 +145,18 @@ const targetsRoutes: FastifyPluginAsync = async (fastify) => {
     if (!target) throw new AppError('NOT_FOUND', 'target not found', 404);
     guardNoRunningJobs(repoRow.id, 'target');
 
-    const count = db
-      .select({ id: schema.packages.id })
+    const held = db
+      .select({ count: sql<number>`count(*)` })
       .from(schema.packages)
       .where(eq(schema.packages.targetId, id))
-      .all();
-    if (count.length > 0) {
+      .all()[0];
+    if (held.count > 0) {
       throw new AppError(
         'CONFLICT',
-        `target "${target.suite}" still holds ${count.length} package(s); remove them first`,
+        `target "${target.suite}" still holds ${held.count} package(s); remove them first`,
         409,
       );
     }
-
     db.delete(schema.envTargets).where(eq(schema.envTargets.id, id)).run();
 
     // The rebuild drops the target's dists/repodata from disk.

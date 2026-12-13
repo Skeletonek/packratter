@@ -2,10 +2,11 @@ import { eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { db } from '../../db/index.js';
 import * as schema from '../../db/schema.js';
-import { verifyToken } from '../../auth/tokens.js';
+import { tokenPrefixOf, verifyToken } from '../../auth/tokens.js';
 import { SESSION_COOKIE, sessionUserId } from '../../auth/sessions.js';
 import { AppError } from '../../errors.js';
 import { nowSeconds } from '../../lib/time.js';
+import { getUserById } from '../../lib/users.js';
 
 // Login, logout and the SSO flow need to work without a valid session: logout
 // must still be able to clear a too-old cookie and SSO is how one gets in.
@@ -25,7 +26,7 @@ const unauthorized = (message: string) => new AppError('UNAUTHORIZED', message, 
 type SchemaUser = typeof schema.users.$inferSelect;
 
 function loadUser(id: string): SchemaUser | null {
-  return db.select().from(schema.users).where(eq(schema.users.id, id)).all()[0] ?? null;
+  return getUserById(id) ?? null;
 }
 
 async function resolveUser(request: FastifyRequest): Promise<SchemaUser> {
@@ -39,7 +40,7 @@ async function resolveUser(request: FastifyRequest): Promise<SchemaUser> {
     if (!token.startsWith('pkt_') || token.length < 20) {
       throw unauthorized('Invalid token format');
     }
-    const prefix = token.slice(4, 16);
+    const prefix = tokenPrefixOf(token);
     const rows = db.select().from(schema.tokens).where(eq(schema.tokens.prefix, prefix)).all();
     const row = rows[0];
     if (!row || !(await verifyToken(token, row.hash))) {

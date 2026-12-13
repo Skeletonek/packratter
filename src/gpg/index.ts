@@ -15,6 +15,13 @@ export const KEY_EXPIRY_WARN_SECONDS = 90 * 86400;
 /** Newly generated keys default to a two-year expiry (730 days). */
 export const DEFAULT_KEY_EXPIRY_SECONDS = 730 * 86400;
 
+/** Months → epoch-second expiry, shared by every generate-key route. */
+export function keyExpiryFromMonths(months?: number): number | null {
+  if (months === undefined) return nowSeconds() + DEFAULT_KEY_EXPIRY_SECONDS;
+  if (months === 0) return null;
+  return nowSeconds() + months * 30 * 86400;
+}
+
 /** One homedir and one passphrase file per key (the pool), not per repo. */
 export function gpgHome(keyId: string): string {
   // Resolve relative paths against the server working directory so spawnSync
@@ -127,7 +134,6 @@ async function runSign(
 }
 
 export async function detachSign(
-  _repoId: string,
   fingerprint: string,
   input: string,
   output: string,
@@ -147,7 +153,6 @@ export async function detachSign(
 }
 
 export async function clearSign(
-  _repoId: string,
   fingerprint: string,
   input: string,
   output: string,

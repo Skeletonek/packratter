@@ -1,4 +1,4 @@
-import { lt, or } from 'drizzle-orm';
+import { lt } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import * as schema from '../db/schema.js';
 import { config } from '../config.js';
@@ -24,9 +24,8 @@ export function sweep(): void {
 
   db.delete(schema.sessions).where(lt(schema.sessions.expiresAt, now)).run();
 
-  db.delete(schema.tokens)
-    .where(or(lt(schema.tokens.expiresAt, now), lt(schema.tokens.lastUsedAt, now - 90 * 86400)))
-    .run();
+  // Tokens vanish only at their own expiry — "never expires" means never.
+  db.delete(schema.tokens).where(lt(schema.tokens.expiresAt, now)).run();
 }
 
 const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;

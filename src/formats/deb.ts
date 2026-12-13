@@ -19,7 +19,7 @@ import { ensureRepoEnvDir } from '../lib/paths.js';
 import { safeFilename } from '../lib/filename.js';
 import { run } from '../lib/exec.js';
 import { clearSign, detachSign, repoFingerprint } from '../gpg/index.js';
-import { listTargets, toTargetRef } from '../lib/targets.js';
+import { listTargetRefs } from '../lib/repos.js';
 import type { EnvRef, PackageMeta, TargetRef, ValidationResult } from './types.js';
 
 const COMPONENT = 'main';
@@ -143,7 +143,7 @@ async function packagesFor(root: string, dirs: string[]): Promise<string> {
 export async function rebuild(env: EnvRef, log: (line: string) => void): Promise<void> {
   const root = debDir(env);
   const distsRoot = join(root, 'dists');
-  const targets = listTargets(env.id).map(toTargetRef);
+  const targets = listTargetRefs(env.id);
 
   // Drop dists trees of removed targets so stale suites stop being served.
   if (existsSync(distsRoot)) {
@@ -220,15 +220,8 @@ export async function rebuild(env: EnvRef, log: (line: string) => void): Promise
     }
     writeAtomic(join(distsDir, 'Release'), release);
 
-    await clearSign(
-      env.repoId,
-      fingerprint,
-      join(distsDir, 'Release'),
-      join(distsDir, 'InRelease'),
-      log,
-    );
+    await clearSign(fingerprint, join(distsDir, 'Release'), join(distsDir, 'InRelease'), log);
     await detachSign(
-      env.repoId,
       fingerprint,
       join(distsDir, 'Release'),
       join(distsDir, 'Release.gpg'),

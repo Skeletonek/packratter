@@ -167,7 +167,7 @@ describe.skipIf(!commandExists('gpg'))('gpg key import', () => {
     const output = join(home, 'file.sig');
     const { writeFileSync } = await import('node:fs');
     writeFileSync(input, 'probe');
-    await detachSign(repoId, result.fingerprint, input, output, log);
+    await detachSign(result.fingerprint, input, output, log);
     expect(existsSync(output)).toBe(true);
     rmSync(home, { recursive: true, force: true });
   });

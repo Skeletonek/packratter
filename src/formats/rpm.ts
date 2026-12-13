@@ -17,7 +17,7 @@ import { ensureRepoEnvDir, repoEnvDir } from '../lib/paths.js';
 import { safeFilename } from '../lib/filename.js';
 import { run } from '../lib/exec.js';
 import { detachSign, repoFingerprint } from '../gpg/index.js';
-import { listTargets, toTargetRef } from '../lib/targets.js';
+import { listTargetRefs } from '../lib/repos.js';
 import type { EnvRef, PackageMeta, TargetRef, ValidationResult } from './types.js';
 
 function rpmDir(env: EnvRef): string {
@@ -128,7 +128,7 @@ export function promote(
 
 export async function rebuild(env: EnvRef, log: (line: string) => void): Promise<void> {
   const root = rpmDir(env);
-  const targets = listTargets(env.id).map(toTargetRef);
+  const targets = listTargetRefs(env.id);
 
   // Drop repodata of removed targets (suite subdirectories only; the legacy
   // '' suite lives at the root, so its packages/repodata dirs are exempt).
@@ -165,7 +165,6 @@ export async function rebuild(env: EnvRef, log: (line: string) => void): Promise
     );
 
     await detachSign(
-      env.repoId,
       fingerprint,
       join(dir, 'repodata', 'repomd.xml'),
       join(dir, 'repodata', 'repomd.xml.asc'),

@@ -47,7 +47,7 @@ describe('housekeeping sweep', () => {
     void admin;
   });
 
-  it('deletes expired sessions and rotted tokens', async () => {
+  it('deletes expired sessions; tokens only at their own expiry ("never" means never)', async () => {
     applyMigrations();
     await bootstrapAdmin();
     const admin = db.select().from(schema.users).where(eq(schema.users.login, 'admin')).all()[0];
@@ -92,10 +92,12 @@ describe('housekeeping sweep', () => {
 
     const tokens = db.select().from(schema.tokens).all();
     expect(tokens.find((t) => t.id === expiredToken)).toBeUndefined();
-    expect(tokens.find((t) => t.id === staleToken)).toBeUndefined();
+    // an idle token without an expiry stays — the UI warns about it instead
+    expect(tokens.find((t) => t.id === staleToken)).toBeDefined();
     expect(tokens.find((t) => t.id === liveToken)).toBeDefined();
 
     db.delete(schema.sessions).where(eq(schema.sessions.id, liveSession)).run();
+    db.delete(schema.tokens).where(eq(schema.tokens.id, staleToken)).run();
     db.delete(schema.tokens).where(eq(schema.tokens.id, liveToken)).run();
   });
 });
