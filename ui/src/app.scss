@@ -27,12 +27,19 @@ $card-bg: #ffffff;
   --bs-card-cap-bg: #2a251e;
 }
 
-// Cream accent card (Create repository) — clearly warmer than plain cards.
-.card-create {
+// Bootstrap 5.3 paints .table with the page tint (var(--bs-body-bg)),
+// which covers the white card behind it — tables sit on cards here, so
+// let the card background show through (striped/hover states still work).
+.table {
+  --bs-table-bg: transparent;
+}
+
+// Cream accent card for the repository cards — clearly warmer than plain cards.
+.card-repo {
   --bs-card-bg: #f8efdd;
 }
 
-[data-bs-theme='dark'] .card-create {
+[data-bs-theme='dark'] .card-repo {
   --bs-card-bg: #2c261e;
 }
 

@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.9.1 — 2026-12-13
+## 0.10.0 — 2026-12-13
+
+### Changes
+
+- Added pool key assignment from the keys page and at repository creation.
+- Added a signing key expiry picker at repository creation.
+- Gave repository cards a warm tint and matched the create section to other cards.
+
+### Fixes
+
+- Fixed tables covering the card background with the page tint.
 
 ### Updates
 

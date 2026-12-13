@@ -119,94 +119,96 @@
   {/if}
 
   <div class="card">
-    <div class="table-responsive">
-      <table class="table table-sm align-middle mb-0">
-        <thead>
-          <tr>
-            <th class="small text-body-secondary">Login</th>
-            <th class="small text-body-secondary">Display name</th>
-            <th class="small text-body-secondary">Email</th>
-            <th class="small text-body-secondary">Role</th>
-            <th class="small text-body-secondary">Created</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each users as u (u.id)}
+    <div class="card-body">
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
             <tr>
-              <td>
-                <input
-                  class="form-control form-control-sm"
-                  style="max-width: 10rem;"
-                  bind:value={u.login}
-                  on:change={() => void updateUser(u, { login: u.login })}
-                />
-                {#if u.hasPassword === false}
-                  <span class="badge text-bg-info ms-1">SSO</span>
-                {/if}
-              </td>
-              <td style="max-width: 10rem;">
-                <input
-                  class="form-control form-control-sm"
-                  bind:value={u.displayName}
-                  placeholder="(login shown)"
-                  on:change={() => void updateUser(u, { displayName: u.displayName ?? '' })}
-                />
-              </td>
-              <td style="max-width: 14rem;">
-                <input
-                  class="form-control form-control-sm"
-                  type="text"
-                  bind:value={u.email}
-                  on:change={() => void updateUser(u, { email: u.email ?? '' })}
-                />
-              </td>
-              <td>
-                <select
-                  class="form-select form-select-sm"
-                  value={u.role}
-                  on:change={(e) => void updateUser(u, { role: (e.currentTarget as HTMLSelectElement).value })}
-                >
-                  <option value="user">user</option>
-                  <option value="admin">admin</option>
-                </select>
-                {#if u.roleManaged}
-                  <button
-                    type="button"
-                    class="btn btn-link btn-sm p-0 small text-body-secondary d-block text-start"
-                    title="Hand this role back to SSO claim management"
-                    on:click={() => void handBackRole(u)}
-                  >
-                    manual role — hand back to SSO
-                  </button>
-                {/if}
-              </td>
-              <td class="small">{new Date(u.createdAt).toLocaleDateString()}</td>
-              <td class="text-end">
-                {#if u.id === $user?.id}
-                  <span class="form-text small">you</span>
-                {:else}
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-outline-secondary me-1"
-                    title="Generate a new password, shown once"
-                    on:click={() => void resetPassword(u)}
-                  >
-                    Reset
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-outline-danger"
-                    on:click={() => void removeUser(u)}
-                  >
-                    Delete
-                  </button>
-                {/if}
-              </td>
+              <th class="small text-body-secondary">Login</th>
+              <th class="small text-body-secondary">Display name</th>
+              <th class="small text-body-secondary">Email</th>
+              <th class="small text-body-secondary">Role</th>
+              <th class="small text-body-secondary">Created</th>
+              <th></th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {#each users as u (u.id)}
+              <tr>
+                <td>
+                  <input
+                    class="form-control form-control-sm"
+                    style="max-width: 10rem;"
+                    bind:value={u.login}
+                    on:change={() => void updateUser(u, { login: u.login })}
+                  />
+                  {#if u.hasPassword === false}
+                    <span class="badge text-bg-info ms-1">SSO</span>
+                  {/if}
+                </td>
+                <td style="max-width: 10rem;">
+                  <input
+                    class="form-control form-control-sm"
+                    bind:value={u.displayName}
+                    placeholder="(login shown)"
+                    on:change={() => void updateUser(u, { displayName: u.displayName ?? '' })}
+                  />
+                </td>
+                <td style="max-width: 14rem;">
+                  <input
+                    class="form-control form-control-sm"
+                    type="text"
+                    bind:value={u.email}
+                    on:change={() => void updateUser(u, { email: u.email ?? '' })}
+                  />
+                </td>
+                <td>
+                  <select
+                    class="form-select form-select-sm"
+                    value={u.role}
+                    on:change={(e) => void updateUser(u, { role: (e.currentTarget as HTMLSelectElement).value })}
+                  >
+                    <option value="user">user</option>
+                    <option value="admin">admin</option>
+                  </select>
+                  {#if u.roleManaged}
+                    <button
+                      type="button"
+                      class="btn btn-link btn-sm p-0 small text-body-secondary d-block text-start"
+                      title="Hand this role back to SSO claim management"
+                      on:click={() => void handBackRole(u)}
+                    >
+                      manual role — hand back to SSO
+                    </button>
+                  {/if}
+                </td>
+                <td class="small">{new Date(u.createdAt).toLocaleDateString()}</td>
+                <td class="text-end">
+                  {#if u.id === $user?.id}
+                    <span class="form-text small">you</span>
+                  {:else}
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline-secondary me-1"
+                      title="Generate a new password, shown once"
+                      on:click={() => void resetPassword(u)}
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline-danger"
+                      on:click={() => void removeUser(u)}
+                    >
+                      Delete
+                    </button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 
