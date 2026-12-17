@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { eq } from 'drizzle-orm';
@@ -47,6 +47,53 @@ export function migrateDebPools(): void {
       }
     }
   }
+}
+
+/**
+ * Boot repair: served deb indexes must only reference files that exist. The
+ * 0017 pool move left upgraded instances 404ing — the files moved but the
+ * Packages files kept pointing at the old pool paths, and no rebuild runs
+ * unless a package changes. Returns envs whose indexes reference missing
+ * files so boot can rebuild them. A successful rebuild always clears the
+ * condition: apt-ftparchive rewrites the index from the pool on disk.
+ */
+export function findStaleDebIndexes(): Array<{ repoId: string; envId: string }> {
+  const stale: Array<{ repoId: string; envId: string }> = [];
+  const repos = db.select().from(schema.repos).where(eq(schema.repos.type, 'deb')).all();
+  for (const repo of repos) {
+    const envs = db.select().from(schema.envs).where(eq(schema.envs.repoId, repo.id)).all();
+    for (const env of envs) {
+      const debRoot = join(repoEnvDir(repo.id, env.id), 'deb');
+      const distsRoot = join(debRoot, 'dists');
+      if (!existsSync(distsRoot)) continue;
+
+      // Filename values are relative to the deb root — exactly how
+      // apt-ftparchive emitted them and how /r/<repo>/<env>/deb maps to disk.
+      let broken = false;
+      const stack: string[] = [distsRoot];
+      while (stack.length > 0 && !broken) {
+        const dir = stack.pop()!;
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            stack.push(full);
+            continue;
+          }
+          if (entry.name !== 'Packages') continue;
+          for (const line of readFileSync(full, 'utf8').split('\n')) {
+            if (!line.startsWith('Filename: ')) continue;
+            if (!existsSync(join(debRoot, line.slice('Filename: '.length)))) {
+              broken = true;
+              break;
+            }
+          }
+          if (broken) break;
+        }
+      }
+      if (broken) stale.push({ repoId: repo.id, envId: env.id });
+    }
+  }
+  return stale;
 }
 
 /**

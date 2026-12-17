@@ -4,7 +4,13 @@ import { bootstrapAdmin } from './auth/bootstrap.js';
 import { config } from './config.js';
 import { startHousekeeping } from './lib/housekeeping.js';
 import { scanToolchain } from './lib/toolchain.js';
-import { migrateDebPools, migrateGpgHomes, migrateKeyExpiryUnits } from './lib/dataMigrations.js';
+import {
+  findStaleDebIndexes,
+  migrateDebPools,
+  migrateGpgHomes,
+  migrateKeyExpiryUnits,
+} from './lib/dataMigrations.js';
+import { enqueueRebuild } from './jobs/queue.js';
 import { resolve } from 'node:path';
 
 async function main() {
@@ -47,6 +53,19 @@ async function main() {
 
   await server.listen({ port: config.PORT, host: '0.0.0.0' });
   server.log.info(`Packratter listening on :${config.PORT}`);
+
+  // Served deb indexes must not point at files that no longer exist — the
+  // 0017 pool move left upgraded instances 404ing until the next manual
+  // rebuild. Runs after the pool migration above; a rebuild clears it.
+  const staleDeb = findStaleDebIndexes();
+  if (staleDeb.length > 0) {
+    server.log.info(
+      `deb indexes reference missing files: rebuilding ${staleDeb.length} environment(s)`,
+    );
+    for (const { repoId, envId } of staleDeb) {
+      await enqueueRebuild(repoId, envId);
+    }
+  }
 }
 
 main().catch((err) => {

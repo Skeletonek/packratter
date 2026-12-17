@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -13,6 +13,9 @@ import { applyMigrations, db } from '../src/db/index.js';
 import * as schema from '../src/db/schema.js';
 import { buildServer } from '../src/server.js';
 import * as deb from '../src/formats/deb.js';
+import { migrateDebPools, findStaleDebIndexes } from '../src/lib/dataMigrations.js';
+import { repoEnvDir } from '../src/lib/paths.js';
+import { enqueueRebuild } from '../src/jobs/queue.js';
 import { buildDebPackage, waitForJob } from './helpers.js';
 
 let token = '';
@@ -271,5 +274,60 @@ describe.skipIf(
     });
     expect(index.statusCode).toBe(200);
     expect(index.body).toContain('Filename: pool/stable/amd64/package-test_0.12.0-1_amd64.deb');
+  });
+
+  it('detects stale indexes after the legacy pool/<arch> migration and heals them', async () => {
+    // Healthy so far: every served Filename resolves.
+    expect(findStaleDebIndexes()).toEqual([]);
+
+    // Rewind the pool to the pre-0.9 layout, as an upgraded instance has
+    // it, then run the boot backfill: files move, the index goes stale.
+    const repoRow = db.select().from(schema.repos).where(eq(schema.repos.name, repoName)).all()[0];
+    const envRow = db
+      .select()
+      .from(schema.envs)
+      .where(and(eq(schema.envs.repoId, repoRow.id), eq(schema.envs.name, 'stable')))
+      .all()[0];
+    const debRoot = join(repoEnvDir(repoRow.id, envRow.id), 'deb');
+    const file = 'package-test_0.12.0-1_amd64.deb';
+    mkdirSync(join(debRoot, 'pool', 'amd64'), { recursive: true });
+    renameSync(
+      join(debRoot, 'pool', 'stable', 'amd64', file),
+      join(debRoot, 'pool', 'amd64', file),
+    );
+    rmSync(join(debRoot, 'pool', 'stable'), { recursive: true, force: true });
+    // The pre-0.9 index referenced the deb at pool/<arch>/.
+    const packagesPath = join(debRoot, 'dists', 'stable', 'main', 'binary-amd64', 'Packages');
+    writeFileSync(
+      packagesPath,
+      readFileSync(packagesPath, 'utf8').replaceAll('pool/stable/amd64/', 'pool/amd64/'),
+    );
+
+    // Boot: the backfill moves files to pool/<suite>/<arch>/, but the index
+    // still points at the old location — the state upgraded instances had.
+    migrateDebPools();
+
+    const stale = findStaleDebIndexes();
+    expect(stale).toEqual([{ repoId: repoRow.id, envId: envRow.id }]);
+
+    // Boot wiring: each stale env gets a rebuild, which repoints the index
+    // at the moved files instead of leaving clients with 404s.
+    const jobId = await enqueueRebuild(repoRow.id, envRow.id);
+    const job = await waitForJob(server, auth(), jobId);
+    expect(job.status).toBe('done');
+    expect(findStaleDebIndexes()).toEqual([]);
+
+    const packages = await server.inject({
+      method: 'GET',
+      url: `/r/${repoName}/stable/deb/dists/stable/main/binary-amd64/Packages`,
+    });
+    expect(packages.statusCode).toBe(200);
+    expect(packages.body).toContain('Filename: pool/stable/amd64/package-test_0.12.0-1_amd64.deb');
+
+    const pkgRes = await server.inject({
+      method: 'GET',
+      url: `/r/${repoName}/stable/deb/pool/stable/amd64/package-test_0.12.0-1_amd64.deb`,
+    });
+    expect(pkgRes.statusCode).toBe(200);
   });
 });
