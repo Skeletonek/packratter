@@ -6,7 +6,7 @@
   import { api, apiPage } from '$lib/api.js';
   import { showError } from '$lib/errorStore.js';
   import { showNotice } from '$lib/noticeStore.js';
-  import { formatBytes, keyExpiryBadge } from '$lib/format.js';
+  import { formatBytes, formatDate, keyExpiryBadge } from '$lib/format.js';
   import { loadDistros } from '$lib/distroStore.js';
   import DistroLogoBox from '$lib/DistroLogoBox.svelte';
   import JobsPanel from '$lib/JobsPanel.svelte';
@@ -35,8 +35,11 @@
   let newEnvName = '';
   let snippetTarget = '';
   let activeKey: ActiveKey | null = null;
+  let repoId = '';
+  let repoCreated = 0;
 
   $: envTargets = envs.find((e) => e.name === activeEnv)?.targets ?? [];
+  $: activeEnvRow = envs.find((e) => e.name === activeEnv) ?? null;
   $: keyBadge = activeKey === null ? null : keyExpiryBadge(activeKey.status, activeKey.expiresAt);
 
   interface RepoDetail extends Repo {
@@ -54,6 +57,8 @@
       'LOAD_FAILED',
     );
     repoType = repo.type;
+    repoId = repo.id;
+    repoCreated = repo.createdAt;
     envs = repo.envs;
     branchMode = repo.branchMode ?? 'env';
     savedBranchMode = branchMode;
@@ -332,7 +337,7 @@
   {/if}
 
   {#if activeTab === 'jobs'}
-    <JobsPanel {repoName} />
+    <JobsPanel {repoName} env={activeEnv} canRebuild={yourRole === 'admin' || yourRole === 'maintainer'} />
   {/if}
 
   {#if activeTab === 'setup'}
@@ -394,6 +399,27 @@
       bind:allUsers
       on:changed={() => void load()}
     />
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <h5 class="card-title">Details <span class="text-body-secondary small">— {activeEnv}</span></h5>
+        <dl class="row mb-0">
+          <dt class="col-sm-3">Repository UUID</dt>
+          <dd class="col-sm-9 text-break"><code>{repoId || '—'}</code></dd>
+          <dt class="col-sm-3">Environment UUID</dt>
+          <dd class="col-sm-9 text-break"><code>{activeEnvRow?.id ?? '—'}</code></dd>
+          <dt class="col-sm-3">Storage path</dt>
+          <dd class="col-sm-9">
+            <code class="text-break">repos/{repoId}/{activeEnvRow?.id ?? ''}</code>
+            <div class="small text-body-secondary">inside the packratter data directory</div>
+          </dd>
+          <dt class="col-sm-3">Type</dt>
+          <dd class="col-sm-9">{repoType}</dd>
+          <dt class="col-sm-3">Created</dt>
+          <dd class="col-sm-9">{repoCreated ? formatDate(repoCreated) : '—'}</dd>
+        </dl>
+      </div>
+    </div>
 
     <div class="card border-danger">
       <div class="card-body">

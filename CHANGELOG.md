@@ -2,6 +2,11 @@
 
 ## 0.10.1 — 2026-12-17
 
+### Changes
+
+- Added a "Refresh indexes" action to the jobs page.
+- Added repository details (UUIDs and on-disk storage path) to the settings page.
+
 ### Fixes
 
 - Fixed the packages list on the repository page showing no packages.

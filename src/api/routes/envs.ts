@@ -160,6 +160,24 @@ const envsRoutes: FastifyPluginAsync = async (fastify) => {
     return { success: true, data: { id: envRow.id, name: body.name, jobId: jobId ?? null } };
   });
 
+  // Manual index refresh — the same rebuild job an upload triggers, exposed
+  // for the setup page's "Refresh indexes" action.
+  fastify.post('/:repo/envs/:env/rebuild', async (request, reply) => {
+    const { repo, env } = request.params as { repo: string; env: string };
+    const repoRow = resolveRepo(repo);
+    requireRepoRole(request.user!, repoRow.id, 'maintainer');
+    const envRow = resolveEnv(repoRow.id, env);
+
+    const jobId = await enqueueRebuild(repoRow.id, envRow.id);
+    recordAudit(request, 'env.rebuild', {
+      type: 'env',
+      id: envRow.id,
+      label: `${repoRow.name}/${envRow.name}`,
+    });
+    reply.status(202);
+    return { success: true, data: { jobId } };
+  });
+
   fastify.get('/:repo/diff', async (request) => {
     const { repo } = request.params as { repo: string };
     const { from, to } = request.query as { from?: string; to?: string };

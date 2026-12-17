@@ -347,6 +347,15 @@ Delete an environment with its packages and metadata. The last environment of a
 repository cannot be deleted (`409 CONFLICT`), and both verbs answer `409 REPO_BUSY`
 while rebuild jobs for the repository are pending or running.
 
+### `POST /api/v1/repos/:repo/envs/:env/rebuild` (maintainer)
+
+Regenerate the environment's indexes/metadata and re-sign them — the same
+rebuild job an upload triggers. Response: `202 Accepted`
+
+```json
+{ "success": true, "data": { "jobId": "<job-id>" } }
+```
+
 ### `GET /api/v1/repos/:repo/diff`
 
 Compare two environments: `?from=<env>&to=<env>`. Returns package lists `onlyInFrom`, `onlyInTo`, and `different` (same filename, different content). deb/rpm package rows carry their distribution suite as `targetSuite`.

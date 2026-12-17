@@ -5,6 +5,9 @@
   import type { JobInfo } from '$lib/types.js';
 
   export let repoName: string;
+  /** The env the Refresh indexes action targets. */
+  export let env: string;
+  export let canRebuild = false;
 
   let jobs: JobInfo[] = [];
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -36,6 +39,16 @@
     await load();
   }
 
+  async function refreshIndexes() {
+    const data = await api<{ jobId: string }>(
+      `/api/v1/repos/${repoName}/envs/${env}/rebuild`,
+      { method: 'POST' },
+      'REBUILD_FAILED',
+    );
+    if (data === null) return;
+    await load();
+  }
+
   onMount(() => {
     void load();
   });
@@ -44,6 +57,19 @@
     if (timer) clearInterval(timer);
   });
 </script>
+
+{#if canRebuild}
+  <div class="card shadow-sm mb-3">
+    <div class="card-body d-flex flex-wrap align-items-center gap-2 py-2">
+      <button type="button" class="btn btn-sm btn-outline-primary" on:click={() => void refreshIndexes()}>
+        <i class="bi bi-arrow-clockwise"></i> Refresh indexes
+      </button>
+      <span class="small text-body-secondary">
+        Regenerates the {env} environment's metadata and re-signs it.
+      </span>
+    </div>
+  </div>
+{/if}
 
 <div class="card shadow-sm">
   <div class="card-body">

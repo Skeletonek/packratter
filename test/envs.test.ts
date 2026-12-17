@@ -218,4 +218,16 @@ describe.skipIf(process.env.RUN_FULL_TESTS !== '1')('Envs, diff, and promote', (
     expect(retried.status).toBe('done');
     expect(retried.log).not.toBe('');
   });
+
+  it('rebuilds an env on demand', async () => {
+    const res = await server.inject({
+      method: 'POST',
+      url: `/api/v1/repos/${repoName}/envs/stable/rebuild`,
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(202);
+    const job = await waitForJob(server, auth(), res.json().data.jobId);
+    expect(job.status).toBe('done');
+    expect(job.log).not.toBe('');
+  });
 });
