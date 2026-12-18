@@ -7,16 +7,17 @@
 
   interface Tab {
     path: string;
+    href: string;
     label: string;
     icon: string;
   }
 
   const tabs: Tab[] = [
-    { path: '/settings', label: 'Global', icon: 'bi-sliders' },
-    { path: '/settings/users', label: 'Users', icon: 'bi-people' },
-    { path: '/settings/authentication', label: 'Authentication', icon: 'bi-shield-lock' },
-    { path: '/settings/keys', label: 'Keys', icon: 'bi-key' },
-    { path: '/settings/audit', label: 'Audit', icon: 'bi-journal-text' },
+    { path: '/settings', href: resolve('/settings'), label: 'Global', icon: 'bi-sliders' },
+    { path: '/settings/users', href: resolve('/settings/users'), label: 'Users', icon: 'bi-people' },
+    { path: '/settings/authentication', href: resolve('/settings/authentication'), label: 'Authentication', icon: 'bi-shield-lock' },
+    { path: '/settings/keys', href: resolve('/settings/keys'), label: 'Keys', icon: 'bi-key' },
+    { path: '/settings/audit', href: resolve('/settings/audit'), label: 'Audit', icon: 'bi-journal-text' },
   ];
 
   function isActive(tab: Tab): boolean {
@@ -41,7 +42,7 @@
           <a
             class="nav-link"
             class:active={isActive(tab)}
-            href={resolve(tab.path)}
+            href={tab.href}
             aria-current={isActive(tab) ? 'page' : undefined}
           >
             <i class="bi {tab.icon} me-1"></i>{tab.label}

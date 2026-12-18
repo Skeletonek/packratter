@@ -5,6 +5,14 @@
     "checkJs": true,
     "resolveJsonModule": true
   },
-  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte", "src/**/*.js"],
-  "exclude": ["node_modules/*", ".svelte-kit/*", "dist/*"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.js",
+    "src/**/*.svelte",
+    ".svelte-kit/ambient.d.ts",
+    ".svelte-kit/env.d.ts",
+    ".svelte-kit/non-ambient.d.ts",
+    ".svelte-kit/types/**/$types.d.ts"
+  ],
+  "exclude": ["node_modules/*", "dist/*", ".svelte-kit/output/*"]
 }

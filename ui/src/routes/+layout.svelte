@@ -1,6 +1,6 @@
 <script lang="ts">
   import '../app.scss';
-  import { resolve } from '$app/paths';
+  import { resolve, asset } from '$app/paths';
   import ErrorDialog from '$lib/ErrorDialog.svelte';
   import ThemeToggle from '$lib/ThemeToggle.svelte';
   import UserMenu from '$lib/UserMenu.svelte';
@@ -13,7 +13,7 @@
 <nav class="navbar navbar-expand-lg bg-body-tertiary border-bottom">
   <div class="container">
     <a class="navbar-brand d-flex align-items-center gap-2" href={resolve('/')}>
-      <img src={resolve('/logo.png')} alt="Packratter logo" width="40" height="40" />
+      <img src={asset('/logo.png')} alt="Packratter logo" width="40" height="40" />
       <span class="fw-semibold">Packratter</span>
     </a>
     <div class="d-flex align-items-center gap-3">
