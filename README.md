@@ -30,7 +30,7 @@ curl http://localhost:5000/healthz
 ### Docker / Podman
 
 Production installs use the prebuilt image with docker compose — see the
-[installation guide](docs/install.md); no repo clone or build needed.
+[installation guide](https://gitlab.com/Skeletonek/packratter/-/wikis/install); no repo clone or build needed.
 
 A checkout runs the same prebuilt image, with the repo's `.env` and `./data`:
 
@@ -43,7 +43,7 @@ docker compose up -d
 The container runs as an unprivileged user (uid/gid 1000) — the data directory must
 be writable by it (`chown -R 1000:1000 data` or equivalent). When placed behind a
 TLS-terminating reverse proxy, set `TRUST_PROXY=1` so rate limiting keys on real
-client IPs. For backups and restores see `docs/backup.md`.
+client IPs. For backups and restores see the [backup wiki page](https://gitlab.com/Skeletonek/packratter/-/wikis/backup).
 
 ### Development in Docker
 
@@ -76,17 +76,20 @@ Test dependencies live inside dedicated volumes and are installed automatically 
 
 ## Documentation
 
-- [Installation guide](docs/install.md)
-- [Production deployment checklist](docs/production.md)
-- [Backup and restore](docs/backup.md)
-- [Signing key lifecycle](docs/signing-keys.md)
-- [Two-factor authentication](docs/two-factor.md)
-- [Pacman setup](docs/pacman.md)
-- [Deb setup](docs/deb.md)
-- [RPM setup](docs/rpm.md)
-- [Flatpak setup](docs/flatpak.md)
-- [API reference](docs/api.md)
-- [Toolchain requirements](docs/toolchain.md)
+The [wiki](https://gitlab.com/Skeletonek/packratter/-/wikis/home) is the home of
+the project documentation; it is also checked out as the `docs/` submodule.
+
+- [Installation guide](https://gitlab.com/Skeletonek/packratter/-/wikis/install)
+- [Production deployment checklist](https://gitlab.com/Skeletonek/packratter/-/wikis/production)
+- [Backup and restore](https://gitlab.com/Skeletonek/packratter/-/wikis/backup)
+- [Signing key lifecycle](https://gitlab.com/Skeletonek/packratter/-/wikis/signing-keys)
+- [Two-factor authentication](https://gitlab.com/Skeletonek/packratter/-/wikis/two-factor)
+- [Pacman setup](https://gitlab.com/Skeletonek/packratter/-/wikis/pacman)
+- [Deb setup](https://gitlab.com/Skeletonek/packratter/-/wikis/deb)
+- [RPM setup](https://gitlab.com/Skeletonek/packratter/-/wikis/rpm)
+- [Flatpak setup](https://gitlab.com/Skeletonek/packratter/-/wikis/flatpak)
+- [API reference](https://gitlab.com/Skeletonek/packratter/-/wikis/api)
+- [Toolchain requirements](https://gitlab.com/Skeletonek/packratter/-/wikis/toolchain)
 
 ## Scripts
 

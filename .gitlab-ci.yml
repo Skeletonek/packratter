@@ -53,5 +53,5 @@ release:
         --notes-file release_notes.md \
         --assets-links "[
           {\"name\": \"Container image\", \"url\": \"$CI_PROJECT_URL/container_registry\"},
-          {\"name\": \"Installation guide\", \"url\": \"$CI_PROJECT_URL/-/blob/master/docs/install.md\"}
+          {\"name\": \"Installation guide\", \"url\": \"$CI_PROJECT_URL/-/wikis/install\"}
         ]"

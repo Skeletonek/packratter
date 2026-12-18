@@ -5,6 +5,7 @@
 ### Changes
 
 - Split the pacman setup snippet into key-import commands and an /etc/pacman.conf block
+- Moved the project documentation into a GitLab wiki, checked out as the docs/ submodule
 
 ## 0.10.1 — 2026-12-17
 
