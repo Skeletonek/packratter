@@ -29,7 +29,7 @@
   let allUsers = false;
   let yourRole = 'viewer';
   let snippet = '';
-  let snippetCopied = false;
+  let copied: Record<string, boolean> = {};
   let activeTab = 'packages';
   let showNewEnv = false;
   let newEnvName = '';
@@ -41,6 +41,13 @@
   $: envTargets = envs.find((e) => e.name === activeEnv)?.targets ?? [];
   $: activeEnvRow = envs.find((e) => e.name === activeEnv) ?? null;
   $: keyBadge = activeKey === null ? null : keyExpiryBadge(activeKey.status, activeKey.expiresAt);
+  // Pacman snippets mix shell commands and an /etc/pacman.conf section; only the
+  // section belongs in the conf file, so split at the blank line before "[repo]".
+  $: pacmanSnippetParts = (() => {
+    if (repoType !== 'pacman') return null;
+    const idx = snippet.indexOf('\n\n[');
+    return idx === -1 ? null : { commands: snippet.slice(0, idx), conf: snippet.slice(idx + 2) };
+  })();
 
   interface RepoDetail extends Repo {
     yourRole: string;
@@ -176,11 +183,11 @@
     void load();
   }
 
-  async function copySnippet() {
+  async function copyText(text: string, id: string) {
     try {
-      await navigator.clipboard.writeText(snippet);
-      snippetCopied = true;
-      setTimeout(() => (snippetCopied = false), 2000);
+      await navigator.clipboard.writeText(text);
+      copied[id] = true;
+      setTimeout(() => (copied[id] = false), 2000);
     } catch {
       showError('COPY_FAILED', 'Could not copy snippet to clipboard');
     }
@@ -365,13 +372,41 @@
           <p class="text-body-secondary">Run these commands on the client to add the apt repository:</p>
         {:else if repoType === 'rpm'}
           <p class="text-body-secondary">Run these commands on the client to add the dnf repository:</p>
-        {:else}
-          <p class="text-body-secondary">Add this block to <code>/etc/pacman.conf</code>:</p>
+        {:else if pacmanSnippetParts}
+          <p class="text-body-secondary">Run these commands on the client to import the signing key:</p>
         {/if}
-        {#if snippet}
+        {#if repoType === 'pacman' && pacmanSnippetParts}
+          <div class="position-relative mb-3">
+            <button
+              class="btn btn-sm btn-outline-secondary position-absolute top-0 end-0 m-2"
+              on:click={() => copyText(pacmanSnippetParts.commands, 'pacman-commands')}
+            >
+              {#if copied['pacman-commands']}
+                <i class="bi bi-check-lg"></i> Copied
+              {:else}
+                <i class="bi bi-clipboard"></i> Copy
+              {/if}
+            </button>
+            <pre class="p-3 rounded bg-body-tertiary border"><code>{pacmanSnippetParts.commands}</code></pre>
+          </div>
+          <p class="text-body-secondary">Add this block to <code>/etc/pacman.conf</code>:</p>
           <div class="position-relative">
-            <button class="btn btn-sm btn-outline-secondary position-absolute top-0 end-0 m-2" on:click={copySnippet}>
-              {#if snippetCopied}
+            <button
+              class="btn btn-sm btn-outline-secondary position-absolute top-0 end-0 m-2"
+              on:click={() => copyText(pacmanSnippetParts.conf, 'pacman-conf')}
+            >
+              {#if copied['pacman-conf']}
+                <i class="bi bi-check-lg"></i> Copied
+              {:else}
+                <i class="bi bi-clipboard"></i> Copy
+              {/if}
+            </button>
+            <pre class="p-3 rounded bg-body-tertiary border"><code>{pacmanSnippetParts.conf}</code></pre>
+          </div>
+        {:else if snippet}
+          <div class="position-relative">
+            <button class="btn btn-sm btn-outline-secondary position-absolute top-0 end-0 m-2" on:click={() => copyText(snippet, 'snippet')}>
+              {#if copied['snippet']}
                 <i class="bi bi-check-lg"></i> Copied
               {:else}
                 <i class="bi bi-clipboard"></i> Copy

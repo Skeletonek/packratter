@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0 — 2026-12-18
+
+### Changes
+
+- Split the pacman setup snippet into key-import commands and an /etc/pacman.conf block
+
 ## 0.10.1 — 2026-12-17
 
 ### Changes

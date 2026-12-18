@@ -30,10 +30,12 @@ curl http://localhost:5000/api/v1/jobs/<job-id>
 
 ## Configure the client
 
-Fetch the setup snippet and add it to `/etc/pacman.conf`:
+Fetch the setup snippet:
 
 ```bash
 curl http://localhost:5000/api/v1/repos/<repo-name>/stable/setup-snippet
 ```
 
-Then run `pacman -Sy` and install from the repo.
+Run the key-import commands from the snippet, then add only the trailing
+`[<repo-name>]` section to `/etc/pacman.conf`. Then run `pacman -Sy` and
+install from the repo.
