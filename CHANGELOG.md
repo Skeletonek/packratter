@@ -5,6 +5,7 @@
 ### Changes
 
 - Split the pacman setup snippet into key-import commands and an /etc/pacman.conf block
+- Show an upload progress bar on the package upload card
 - Moved the project documentation into a GitLab wiki
 
 ## 0.10.1 — 2026-12-17

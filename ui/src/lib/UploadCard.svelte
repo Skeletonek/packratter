@@ -1,6 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
-  import { api } from '$lib/api.js';
+  import { apiUpload } from '$lib/api.js';
   import { usesTargets, type Target } from '$lib/types.js';
 
   export let repoName: string;
@@ -28,6 +28,7 @@
   let uploading = false;
   let uploadMessage = '';
   let uploadTarget = '';
+  let progress = 0;
 
   // Follow the env's first target until the user picks one; reset per env.
   $: if (!targets.some((t) => t.suite === uploadTarget)) {
@@ -38,10 +39,11 @@
     if (!file || file.length === 0) return;
     uploading = true;
     uploadMessage = '';
+    progress = 0;
     try {
       const targetParam =
         usesTargets(repoType) && uploadTarget ? `?target=${encodeURIComponent(uploadTarget)}` : '';
-      const data = await api<{ filename: string; jobId: string }>(
+      const data = await apiUpload<{ filename: string; jobId: string }>(
         `/api/v1/repos/${repoName}/${env}/packages${targetParam}`,
         {
           method: 'PUT',
@@ -49,6 +51,7 @@
           body: file[0],
         },
         'UPLOAD_FAILED',
+        (percent) => (progress = percent),
       );
       if (!data) return;
       uploadMessage = `Uploaded ${data.filename}; job ${data.jobId}`;
@@ -86,6 +89,14 @@
         </div>
       {/if}
     {/if}
+    {#if uploading}
+      <div class="progress mb-2" style="height: 0.75rem">
+        <div
+          class="progress-bar progress-bar-striped progress-bar-animated"
+          style="width: {progress}%"
+        ></div>
+      </div>
+    {/if}
     <button
       class="btn btn-primary"
       on:click={upload}
@@ -93,7 +104,7 @@
     >
       {#if uploading}
         <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
-        Uploading…
+        Uploading… {progress}%
       {:else}
         Upload
       {/if}

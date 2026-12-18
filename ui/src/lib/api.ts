@@ -64,6 +64,47 @@ export async function api<T>(
   return (json?.data as T) ?? null;
 }
 
+/**
+ * XHR-based upload for large bodies — unlike fetch it can report upload
+ * progress. Same envelope/error handling as api(), or null on failure.
+ */
+export function apiUpload<T>(
+  url: string,
+  init: { method: string; headers?: Record<string, string>; body: Blob | File },
+  prefix: string,
+  onProgress: (percent: number) => void,
+): Promise<T | null> {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(init.method, url);
+    for (const [key, value] of Object.entries(init.headers ?? {})) {
+      xhr.setRequestHeader(key, value);
+    }
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    const fail = (message: string) => {
+      showError(prefix, message);
+      resolve(null);
+    };
+    xhr.onerror = () => fail('request failed');
+    xhr.onload = () => {
+      let json: ApiEnvelope & { data?: unknown };
+      try {
+        json = JSON.parse(xhr.responseText) as ApiEnvelope;
+      } catch {
+        return fail(`${xhr.status} ${xhr.statusText || 'request failed'}`);
+      }
+      if (!json.success) {
+        handleApiError(prefix, json);
+        return resolve(null);
+      }
+      resolve((json.data as T) ?? null);
+    };
+    xhr.send(init.body);
+  });
+}
+
 /** Paginated routes keep the row count beside data in the envelope. */
 export async function apiPage<T>(
   url: string,
