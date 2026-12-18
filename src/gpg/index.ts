@@ -447,8 +447,8 @@ export function importRepoKey(
   return key;
 }
 
-/** Changes a key's expiry both in gpg and in the database. */
-export function setKeyExpiry(key: SigningKey, expiresAt: number | null): void {
+/** Changes a key's expiry both in gpg and in the database; returns what gpg recorded. */
+export function setKeyExpiry(key: SigningKey, expiresAt: number | null): number | null {
   if (!existsSync(gpgHome(key.id))) {
     throw new Error(
       'the private key material is gone (the key was replaced or imported elsewhere); import the key again to change its expiry',
@@ -471,9 +471,11 @@ export function setKeyExpiry(key: SigningKey, expiresAt: number | null): void {
   if (result.status !== 0) {
     throw new Error(`gpg --quick-set-expire failed: ${result.stderr}`);
   }
-  // gpg truncates to whole days; store what it actually recorded.
-  const actual = expiresAt === null ? null : keyExpiryFromHomedir(key.id);
+  // gpg truncates to whole days; store what it actually recorded. Fall back to
+  // the requested value only if the read-back failed.
+  const actual = expiresAt === null ? null : (keyExpiryFromHomedir(key.id) ?? expiresAt);
   db.update(schema.gpgKeys).set({ expiresAt: actual }).where(eq(schema.gpgKeys.id, key.id)).run();
+  return actual;
 }
 
 export function storePassphrase(keyId: string, passphrase: string): void {

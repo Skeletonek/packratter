@@ -25,6 +25,7 @@ import {
   setKeyExpiry,
 } from '../src/gpg/index.js';
 import { buildServer } from '../src/server.js';
+import { refreshKeyExpiries } from '../src/lib/dataMigrations.js';
 import { commandExists } from './helpers.js';
 
 let token = '';
@@ -282,6 +283,29 @@ describe.skipIf(!commandExists('gpg'))('key expiry', () => {
 
     setKeyExpiry(row, null);
     expect(keyExpiryStatus(null)).toBe('never');
+  });
+
+  it('returns the expiry gpg recorded and repairs stale rows from the keyring', () => {
+    const key = generateSigningKey({ label: 'refresh key' });
+    const row = { id: key.id, fingerprint: key.fingerprint, label: '', expiresAt: null };
+    const soon = Math.floor(Date.now() / 1000) + 90 * 86400;
+    const actual = setKeyExpiry(row, soon);
+    expect(actual).not.toBeNull();
+    expect(keyExpiryStatus(actual)).toBe('expiring');
+
+    // Simulate the ms-as-seconds editing bug leaving the row wrong.
+    db.update(schema.gpgKeys)
+      .set({ expiresAt: Math.floor(Date.now() / 1000) + 200 * 86400 })
+      .where(eq(schema.gpgKeys.id, key.id))
+      .run();
+
+    refreshKeyExpiries();
+    const repaired = db
+      .select({ expiresAt: schema.gpgKeys.expiresAt })
+      .from(schema.gpgKeys)
+      .where(eq(schema.gpgKeys.id, key.id))
+      .all()[0];
+    expect(repaired.expiresAt).toBe(actual);
   });
 
   it('parses the expiry of an imported key', () => {

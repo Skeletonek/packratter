@@ -195,6 +195,40 @@ export function migrateKeyExpiryUnits(): void {
   }
 }
 
+/**
+ * Expiry repair: gpg is authoritative for when a key expires, but editing
+ * bugs have left rows disagreeing with their keyring. Re-reads the recorded
+ * expiry from every key's homedir and rewrites the row when it differs.
+ * Idempotent: a row already matching gpg is left alone; keys whose private
+ * material is gone have no homedir and are skipped.
+ */
+export function refreshKeyExpiries(): void {
+  const rows = db
+    .select({ id: schema.gpgKeys.id, expiresAt: schema.gpgKeys.expiresAt })
+    .from(schema.gpgKeys)
+    .all();
+  for (const row of rows) {
+    const home = gpgHome(row.id);
+    if (!existsSync(home)) continue;
+    const list = spawnSync('gpg', ['--homedir', home, '--with-colons', '--list-keys'], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+    });
+    if (list.status !== 0) continue;
+    const line = list.stdout.split('\n').find((l) => l.startsWith('pub:'));
+    if (!line) continue;
+    const expiry = line.split(':')[6] ?? '';
+    // Same unit the column stores: epoch seconds, '' = never.
+    const actual = expiry ? Number(expiry) || null : null;
+    if (actual !== row.expiresAt) {
+      db.update(schema.gpgKeys)
+        .set({ expiresAt: actual })
+        .where(eq(schema.gpgKeys.id, row.id))
+        .run();
+    }
+  }
+}
+
 function exportSecret(home: string): string {
   const exp = spawnSync('gpg', ['--homedir', home, '--batch', '--armor', '--export-secret-keys'], {
     encoding: 'utf8',

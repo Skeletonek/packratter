@@ -8,6 +8,10 @@
 - Show an upload progress bar on the package upload card
 - Moved the project documentation into a GitLab wiki
 
+### Fixes
+
+- Repaired key expiries in the GPG key list disagreeing with what gpg recorded, which made expired keys show as valid.
+
 ## 0.10.1 — 2026-12-17
 
 ### Changes

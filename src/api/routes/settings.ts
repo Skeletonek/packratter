@@ -311,7 +311,9 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
       // The API speaks milliseconds; gpg and the column store seconds.
       const seconds = body.expiresAt === null ? null : Math.floor(body.expiresAt / 1000);
       try {
-        setKeyExpiry(
+        // setKeyExpiry already persists what gpg recorded; echo it back
+        // instead of the requested value so the row stays truthful.
+        patch.expiresAt = setKeyExpiry(
           {
             id: row.id,
             fingerprint: row.fingerprint,
@@ -327,7 +329,6 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
           400,
         );
       }
-      patch.expiresAt = seconds;
     }
     if (Object.keys(patch).length === 0) {
       throw new AppError('BAD_REQUEST', 'nothing to update', 400);

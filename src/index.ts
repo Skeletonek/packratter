@@ -9,6 +9,7 @@ import {
   migrateDebPools,
   migrateGpgHomes,
   migrateKeyExpiryUnits,
+  refreshKeyExpiries,
 } from './lib/dataMigrations.js';
 import { enqueueRebuild } from './jobs/queue.js';
 import { resolve } from 'node:path';
@@ -18,6 +19,7 @@ async function main() {
   migrateDebPools();
   migrateGpgHomes();
   migrateKeyExpiryUnits();
+  refreshKeyExpiries();
   await bootstrapAdmin();
   startHousekeeping();
 
