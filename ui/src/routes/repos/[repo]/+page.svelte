@@ -48,6 +48,11 @@
     const idx = snippet.indexOf('\n\n[');
     return idx === -1 ? null : { commands: snippet.slice(0, idx), conf: snippet.slice(idx + 2) };
   })();
+  // Same sync as the upload card: runs when envTargets actually arrive, not
+  // inside load() where envTargets is still stale.
+  $: if (!envTargets.some((t) => t.suite === snippetTarget)) {
+    snippetTarget = envTargets[0]?.suite ?? '';
+  }
 
   interface RepoDetail extends Repo {
     yourRole: string;
@@ -74,9 +79,6 @@
     activeKey = repo.activeKey ?? null;
     packages = pkgs?.data ?? [];
     pkgCount = pkgs?.pagination.total ?? packages.length;
-    if (!envTargets.some((t) => t.suite === snippetTarget)) {
-      snippetTarget = envTargets[0]?.suite ?? '';
-    }
     // repoType/snippetTarget are known now, so the snippet matches the env.
     snippet = await loadSnippet();
   }
@@ -361,7 +363,10 @@
               on:change={() => void reloadSnippet()}
             >
               {#each envTargets as target (target.id)}
-                <option value={target.suite}>{target.suite === '' ? `${activeEnv} (repo root)` : target.suite}</option>
+                <option value={target.suite}>
+                  {target.suite === '' ? `${activeEnv} (repo root)` : target.suite}
+                  {target.label && target.label !== target.suite ? ` — ${target.label}` : ''}
+                </option>
               {/each}
             </select>
           </div>
