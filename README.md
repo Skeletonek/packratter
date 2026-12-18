@@ -77,7 +77,7 @@ Test dependencies live inside dedicated volumes and are installed automatically 
 ## Documentation
 
 The [wiki](https://gitlab.com/Skeletonek/packratter/-/wikis/home) is the home of
-the project documentation; it is also checked out as the `docs/` submodule.
+the project documentation.
 
 - [Installation guide](https://gitlab.com/Skeletonek/packratter/-/wikis/install)
 - [Production deployment checklist](https://gitlab.com/Skeletonek/packratter/-/wikis/production)
